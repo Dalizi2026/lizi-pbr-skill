@@ -1,0 +1,273 @@
+{
+  "version": "1.1.0",
+  "custom_dir": "assets/textures/custom",
+  "hdris": {
+    "neutral_softbox": {
+      "file": "assets/hdri/neutral_softbox_studio_small_09_2k.exr",
+      "polyhaven_id": "studio_small_09",
+      "license": "CC0",
+      "resolution": "2k",
+      "recommended_rotation_deg": 45.0,
+      "recommended_strength": 1.0,
+      "grayscale_default": true,
+      "description": "Clean neutral white infinity cyclorama with dual studio octaboxes and balanced negative fill; default SUB 3A color-accurate lookdev calibration HDRI (18 EVs)."
+    },
+    "high_contrast_strip": {
+      "file": "assets/hdri/high_contrast_strip_monochrome_studio_04_2k.hdr",
+      "polyhaven_id": "monochrome_studio_04",
+      "license": "CC0",
+      "resolution": "2k",
+      "recommended_rotation_deg": 30.0,
+      "recommended_strength": 1.15,
+      "grayscale_default": true,
+      "description": "High-contrast monochrome studio with dual tall rectangular specular light strips and dark ceiling; ideal for metals, car paint, horology, and glass highlight validation."
+    },
+    "soft_wrap": {
+      "file": "assets/hdri/soft_wrap_studio_small_08_2k.exr",
+      "polyhaven_id": "studio_small_08",
+      "license": "CC0",
+      "resolution": "2k",
+      "recommended_rotation_deg": 45.0,
+      "recommended_strength": 1.0,
+      "grayscale_default": true,
+      "description": "Broad, low-contrast diffused white cyclorama wrap with overhead softboxes (17 EVs, 6000K); ideal for matte polymers, leather, fabrics, and subsurface scattering calibration."
+    },
+    "commercial_beauty": {
+      "file": "assets/hdri/commercial_beauty_wooden_studio_19_2k.hdr",
+      "polyhaven_id": "wooden_studio_19",
+      "license": "CC0",
+      "resolution": "2k",
+      "recommended_rotation_deg": 15.0,
+      "recommended_strength": 1.1,
+      "grayscale_default": false,
+      "description": "Commercial product-photography studio featuring large curved gradient softbox reflectors over a black negative-fill floor (6504K D65); ideal for hero beauty lookdev preview."
+    }
+  },
+  "imperfections": {
+    "micro_scratches": {
+      "file": "assets/textures/imperfections/micro_scratches.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.15,
+      "license": "CC0",
+      "source": "Procedural toroidal crisp multi-weight curved hairline synthesis on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": true
+    },
+    "fingerprints_smudges": {
+      "file": "assets/textures/imperfections/fingerprints_smudges.png",
+      "colorspace": "Non-Color",
+      "map_type": "roughness",
+      "tile_size_m": 0.18,
+      "license": "CC0",
+      "source": "Procedural toroidal ridge/oil smudge synthesis + Poly Haven painted_concrete_02 (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "edge_wear_grunge": {
+      "file": "assets/textures/imperfections/edge_wear_grunge.png",
+      "colorspace": "Non-Color",
+      "map_type": "mask",
+      "tile_size_m": 0.25,
+      "license": "CC0",
+      "source": "Coherent multi-scale Voronoi/fractal domain-warped chipped-paint mask + Poly Haven peeling_painted_wall fracture detail (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "dust_speckle": {
+      "file": "assets/textures/imperfections/dust_speckle.png",
+      "colorspace": "Non-Color",
+      "map_type": "mask",
+      "tile_size_m": 0.12,
+      "license": "CC0",
+      "source": "Procedural toroidal micro-dust speck & fibrous lint synthesis on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "surface_roughness_var": {
+      "file": "assets/textures/imperfections/surface_roughness_var.png",
+      "colorspace": "Non-Color",
+      "map_type": "roughness",
+      "tile_size_m": 0.35,
+      "license": "CC0",
+      "source": "Poly Haven painted_concrete_02 Rough + periodic low-frequency studio cloudiness (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "heavy_wear_scratches": {
+      "file": "assets/textures/imperfections/heavy_wear_scratches.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.20,
+      "license": "CC0",
+      "source": "Procedural toroidal localized abrasion gouge & scuff synthesis on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": true
+    },
+    "swirl_marks_normal": {
+      "file": "assets/textures/imperfections/swirl_marks_normal.png",
+      "colorspace": "Non-Color",
+      "map_type": "normal",
+      "tile_size_m": 0.22,
+      "license": "CC0",
+      "source": "Dense hair-thin concentric rotary-buffer micro-filament OpenGL tangent-space normal map (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "brushed_linear": {
+      "file": "assets/textures/imperfections/brushed_linear.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.10,
+      "license": "CC0",
+      "source": "Procedural periodic anisotropic FFT + horizontal hairline brush synthesis (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "perlage_rotation": {
+      "file": "assets/textures/imperfections/perlage_rotation.png",
+      "colorspace": "Non-Color",
+      "map_type": "rotation",
+      "tile_size_m": 0.032,
+      "license": "CC0",
+      "source": "Procedural exact-cyclic Swiss horology Perlage tangent rotation map (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "carbon_twill_mask": {
+      "file": "assets/textures/imperfections/carbon_twill_mask.png",
+      "colorspace": "Non-Color",
+      "map_type": "mask",
+      "tile_size_m": 0.08,
+      "license": "CC0",
+      "source": "Procedural seamless 2x2 3K twill carbon fiber warp/weft mask (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "carbon_twill_normal": {
+      "file": "assets/textures/imperfections/carbon_twill_normal.png",
+      "colorspace": "Non-Color",
+      "map_type": "normal",
+      "tile_size_m": 0.08,
+      "license": "CC0",
+      "source": "Procedural seamless 2x2 3K twill carbon fiber OpenGL tangent-space normal map (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "leather_pores": {
+      "file": "assets/textures/imperfections/leather_pores.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.12,
+      "license": "CC0",
+      "source": "Poly Haven leather_red_02 + leather_white photogrammetry pebble/pore displacement (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "fabric_weave_height": {
+      "file": "assets/textures/imperfections/fabric_weave_height.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.04,
+      "license": "CC0",
+      "source": "Procedural seamless 3D spun-yarn plain-weave Belgian linen & upholstery textile height map with organic slub & twist micro-detail (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "fabric_weave_normal": {
+      "file": "assets/textures/imperfections/fabric_weave_normal.png",
+      "colorspace": "Non-Color",
+      "map_type": "normal",
+      "tile_size_m": 0.04,
+      "license": "CC0",
+      "source": "Procedural seamless 3D spun-yarn plain-weave Belgian linen OpenGL tangent-space normal map matched 1:1 to fabric_weave_height (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "scratch_plastic_scuffs": {
+      "file": "assets/textures/imperfections/scratch_plastic_scuffs.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.18,
+      "license": "CC0",
+      "source": "Procedural toroidal wide polymer drag-scuff bands & cloudy micro-abrasion patches on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": true
+    },
+    "scratch_glass_sleeks": {
+      "file": "assets/textures/imperfections/scratch_glass_sleeks.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.14,
+      "license": "CC0",
+      "source": "Procedural toroidal ultra-sparse hair-thin straight optical crystal sleeks on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": true
+    },
+    "scratch_leather_creases": {
+      "file": "assets/textures/imperfections/scratch_leather_creases.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.16,
+      "license": "CC0",
+      "source": "Procedural toroidal organic flex-crease veins & pull-up leather drag-scuff trails on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "pitting_micro_dents": {
+      "file": "assets/textures/imperfections/pitting_micro_dents.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.14,
+      "license": "CC0",
+      "source": "Procedural toroidal pinpoint pitted micro-dents & cast/molded concave dimples on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": true
+    },
+    "impact_chips_dents": {
+      "file": "assets/textures/imperfections/impact_chips_dents.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.20,
+      "license": "CC0",
+      "source": "Procedural toroidal sparse localized impact nicks, edge dings & asymmetric dent craters on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": true
+    },
+    "water_spots_mineral": {
+      "file": "assets/textures/imperfections/water_spots_mineral.png",
+      "colorspace": "Non-Color",
+      "map_type": "roughness",
+      "tile_size_m": 0.18,
+      "license": "CC0",
+      "source": "Procedural toroidal dried water-droplet coffee-ring mineral residue on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "oil_grime_streaks": {
+      "file": "assets/textures/imperfections/oil_grime_streaks.png",
+      "colorspace": "Non-Color",
+      "map_type": "roughness",
+      "tile_size_m": 0.25,
+      "license": "CC0",
+      "source": "Procedural toroidal directional contact grease/grime streaks & gravity drip runs on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "wipe_marks_directional": {
+      "file": "assets/textures/imperfections/wipe_marks_directional.png",
+      "colorspace": "Non-Color",
+      "map_type": "roughness",
+      "tile_size_m": 0.20,
+      "license": "CC0",
+      "source": "Procedural toroidal soft microfiber cloth directional wiping haze ribbons on pure 0.0 black background (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "oxidized_patina_mottle": {
+      "file": "assets/textures/imperfections/oxidized_patina_mottle.png",
+      "colorspace": "Non-Color",
+      "map_type": "mask",
+      "tile_size_m": 0.28,
+      "license": "CC0",
+      "source": "Multi-scale domain-warped tarnish/patina clouds + Poly Haven rust_coarse_01_Rough mineral mottle (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "fabric_pilling_fuzz": {
+      "file": "assets/textures/imperfections/fabric_pilling_fuzz.png",
+      "colorspace": "Non-Color",
+      "map_type": "roughness",
+      "tile_size_m": 0.22,
+      "license": "CC0",
+      "source": "Procedural seamless organic textile nap-wear sheen breakup & subtle clustered wool pilling tufts (CC0)",
+      "invert_for_inward_scratch": false
+    },
+    "wood_grain_pores": {
+      "file": "assets/textures/imperfections/wood_grain_pores.png",
+      "colorspace": "Non-Color",
+      "map_type": "height",
+      "tile_size_m": 0.24,
+      "license": "CC0",
+      "source": "Procedural seamless open-pore architectural wood veneer grain & elongated vessel pores + fine varnish lines (CC0)",
+      "invert_for_inward_scratch": false
+    }
+  }
+}

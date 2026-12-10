@@ -1,0 +1,158 @@
+{
+  "schema_version": "1.0.0",
+  "project_name": "Luxury_Cosmetic_Perfume_Bottle",
+  "default_wear_tier": 0,
+  "color_management": {
+    "view_transform": "AgX",
+    "look": "AgX - Base Contrast",
+    "exposure": 0.0
+  },
+  "materials": [
+    {
+      "material_name": "M_Perfume_Bottle_Frosted_Glass",
+      "family": "optical_glass_liquid",
+      "variant": "frosted_gradient",
+      "target_objects": ["Perfume_Bottle_Glass"],
+      "part_size_m": 0.14,
+      "wear_tier": 1,
+      "coord_mode": "OBJECT_BOX",
+      "scratch_profile": "glass_sleek",
+      "scratch_strength": 0.15,
+      "scratch_contrast": 1.9,
+      "is_conductor": false,
+      "base_color_linear": [0.99, 0.995, 0.99],
+      "metallic": 0.0,
+      "roughness": 0.34,
+      "roughness_delta": 0.04,
+      "ior": 1.52,
+      "abbe_number": 59.5,
+      "transmission_weight": 1.0,
+      "coat_weight": 1.0,
+      "coat_roughness": 0.015,
+      "coat_ior": 1.52,
+      "volume_absorption_linear": [0.93, 0.975, 0.955],
+      "volume_density": 4.5,
+      "bump_distance_m": 0.000015,
+      "bump_filter_width": 0.04,
+      "wear_zones": [
+        { "zone_type": "height_band", "effect": "plastic_scuff_whiten", "strength": 0.18, "z_min": 0.008, "z_max": 0.022 }
+      ],
+      "family_params": {
+        "enable_shadow_caustics": false
+      },
+      "research_sources": [
+        "refractiveindex.info (Soda-Lime Flint Bottle Glass n_d=1.52, V_d=59.5)",
+        "Beer-Lambert iron-green thick-base absorption + clear coat decoupling (set enable_shadow_caustics=true only with a SUB 3C MNEE spotlight)"
+      ]
+    },
+    {
+      "material_name": "M_Perfume_Liquid_Amber_Serum",
+      "family": "optical_glass_liquid",
+      "variant": "liquid_amber",
+      "target_objects": ["Perfume_Liquid_Volume"],
+      "part_size_m": 0.11,
+      "wear_tier": 0,
+      "coord_mode": "OBJECT_BOX",
+      "is_conductor": false,
+      "base_color_linear": [1.0, 0.995, 0.99],
+      "metallic": 0.0,
+      "roughness": 0.0,
+      "ior": 1.36,
+      "abbe_number": 58.0,
+      "transmission_weight": 1.0,
+      "volume_absorption_linear": [0.92, 0.62, 0.24],
+      "volume_density": 22.0,
+      "family_params": {
+        "enable_shadow_caustics": false
+      },
+      "research_sources": [
+        "refractiveindex.info (Ethanol/Perfume base n_d=1.36)",
+        "Liquid overlaps glass inner wall by 0.05 mm; internal bubbles require IOR=1.0 (set enable_shadow_caustics=true only with a SUB 3C MNEE spotlight)"
+      ]
+    },
+    {
+      "material_name": "M_Perfume_Cap_RoseGold_Radial",
+      "family": "precision_metal",
+      "variant": "radial_brushed",
+      "target_objects": ["Perfume_Atomizer_Cap", "Perfume_Collar"],
+      "part_size_m": 0.045,
+      "wear_tier": 1,
+      "coord_mode": "AUTO",
+      "is_conductor": true,
+      "use_physical_conductor": false,
+      "base_color_linear": [0.965, 0.725, 0.560],
+      "edge_tint_linear": [0.990, 0.870, 0.780],
+      "metallic": 1.0,
+      "roughness": 0.14,
+      "roughness_delta": 0.03,
+      "anisotropy": 0.62,
+      "anisotropy_mode": "RADIAL_Z",
+      "bevel_radius_m": 0.00025,
+      "bevel_samples": 6,
+      "bump_distance_m": 0.000025,
+      "bump_filter_width": 0.04,
+      "research_sources": [
+        "physicallybased.info (18K Rose Gold F0 + F82 edge tint)"
+      ]
+    },
+    {
+      "material_name": "M_Perfume_Label_Cotton_Foil",
+      "family": "packaging_decal",
+      "variant": "foil_label",
+      "target_objects": ["Perfume_Front_Label"],
+      "part_size_m": 0.065,
+      "wear_tier": 0,
+      "coord_mode": "UV",
+      "is_conductor": false,
+      "base_color_linear": [0.76, 0.73, 0.68],
+      "metallic": 0.0,
+      "roughness": 0.78,
+      "roughness_delta": 0.05,
+      "diffuse_roughness": 0.55,
+      "ior": 1.48,
+      "sheen_weight": 0.20,
+      "sheen_roughness": 0.75,
+      "bump_distance_m": 0.00006,
+      "bump_filter_width": 0.05,
+      "underlayer_color_linear": [0.95, 0.74, 0.36],
+      "underlayer_metallic": 1.0,
+      "underlayer_roughness": 0.11,
+      "research_sources": [
+        "Unbleached cotton paper linear albedo 0.72-0.78 + hot-stamped gold foil"
+      ]
+    },
+    {
+      "material_name": "M_Cosmetic_Pearl_Cream_Swatch",
+      "family": "subsurface_organic",
+      "variant": "cosmetic_cream",
+      "target_objects": ["Cream_Swatch"],
+      "part_size_m": 0.055,
+      "wear_tier": 0,
+      "coord_mode": "OBJECT_BOX",
+      "is_conductor": false,
+      "base_color_linear": [0.78, 0.56, 0.50],
+      "metallic": 0.0,
+      "roughness": 0.22,
+      "roughness_delta": 0.04,
+      "ior": 1.0,
+      "sss_weight": 1.0,
+      "sss_method": "RANDOM_WALK",
+      "sss_radius": [1.0, 0.65, 0.52],
+      "sss_scale_m": 0.008,
+      "sss_anisotropy": 0.45,
+      "coat_weight": 1.0,
+      "coat_roughness": 0.06,
+      "coat_ior": 1.46,
+      "thin_film_thickness_nm": 280.0,
+      "thin_film_ior": 1.35,
+      "bump_distance_m": 0.00002,
+      "family_params": {
+        "flake_scale": 9000.0,
+        "flake_strength": 0.08
+      },
+      "research_sources": [
+        "Watertight Random Walk SSS cream (base IOR=1.0 + independent wet/glitter Coat)"
+      ]
+    }
+  ]
+}

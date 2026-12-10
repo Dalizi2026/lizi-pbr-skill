@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.blend1
+*.blend2
+.DS_Store
+Thumbs.db
+
+# On-demand Poly Haven CC0 photogrammetry texture cache (downloaded locally at runtime)
+assets/textures/cache/*
+!assets/textures/cache/README.md

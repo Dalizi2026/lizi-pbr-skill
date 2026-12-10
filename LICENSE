@@ -1,0 +1,46 @@
+# 栗子老师的材质 Skill (`lizi-pbr-skill`) 开源与禁止倒卖许可协议
+
+**作者 / 版权所有**：栗子老师（抖音：**是栗子老师呀** | GitHub：https://github.com/Dalizi2026/）  
+**唯一官方免费开源仓库**：https://github.com/Dalizi2026/lizi-pbr-skill
+
+> **重要提示 / IMPORTANT NOTICE**  
+> 本项目为**完全免费开源**的公益技术分享。如果你是在闲鱼、淘宝、小红书、付费网盘、付费社群或任何第三方店铺**花钱购买**到本 Skill 或其素材压缩包，**你已经上当受骗——请立刻申请退款并向平台举报倒卖商家！**
+
+---
+
+## 一、核心代码、提示词工程与技术文档许可（CC BY-NC-SA 4.0 + 严禁倒卖）
+
+本项目原创部分——包括但不限于 `SKILL.md`、`README.md`、`references/` 全部技术规范文档、`scripts/` 全部 Python 着色与校准脚本、`examples/` 全部范例规范以及整体工程架构与提示词工作流——均采用 **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International（知识共享 署名-非商业性使用-相同方式共享 4.0 国际许可协议，CC BY-NC-SA 4.0）** 开源发布，并附加以下明确声明：
+
+### 允许（You ARE free to）：
+1. **免费下载与使用**：自由用于个人学习、研究、技术验证与 Blender Lookdev 练习（你使用本 Skill 为自己创作渲染出的 3D 图像/视频作品，其作品版权归你本人所有）。
+2. **免费共享与二次改进**：在**清晰保留原作者署名**（`栗子老师的材质 Skill` / 抖音「是栗子老师呀」/ 官方 GitHub 地址 `https://github.com/Dalizi2026/lizi-pbr-skill`）及本 `LICENSE` 文件的前提下，以**完全免费、相同协议（CC BY-NC-SA 4.0）**方式分发或二次开发。
+
+### 严禁（You are STRICTLY PROHIBITED from）：
+1. **严禁任何形式的倒卖与付费分发**：禁止在闲鱼、淘宝、拼多多、小红书、知识星球、微店、付费网盘、付费微信/QQ群、独立站或任何平台，将本 Skill、本仓库压缩包或其修改/换壳版本直接标价售卖、拆卖或作为引流付费商品出售。
+2. **严禁删改署名与冒充原创**：禁止删除、隐藏或篡改 `SKILL.md`、`README.md`、`LICENSE` 及脚本中的官方免费开源声明、作者署名（抖音「是栗子老师呀」）及官方仓库链接（`https://github.com/Dalizi2026/lizi-pbr-skill`）。
+3. **严禁未经授权的商业培训/商业打包转售**：未经作者书面授权，禁止将本 Skill 作为付费课程附赠包、付费会员专享包或商业插件内置模块进行打包售卖。
+
+对于任何违反本协议的倒卖、换壳售卖或去署名侵权行为，作者保留向对应电商/内容平台发起知识产权投诉、GitHub DMCA 下架及依法追究法律责任的全部权利。
+
+---
+
+## 二、第三方上游 CC0 公共领域素材单独说明（Upstream CC0 1.0 Assets）
+
+为严格遵守上游开源许可合规性，本仓库 `assets/hdri/` 中内置的 4 张 2K 影棚 HDRI（来源：**Poly Haven**）、`assets/textures/imperfections/` 中衍生的 25 张通用 CC0 表面微缺陷贴图，以及运行时由 `scripts/fetch_cc0_assets.py` 按需下载至 `assets/textures/cache/` 的 Poly Haven 摄影测量贴图集，均沿用其原始上游许可 **Creative Commons CC0 1.0 Universal（Public Domain Dedication / 公共领域奉献）**。
+
+本许可协议第一部分之非商业与禁止倒卖限制**仅适用于本仓库的原创代码、提示词工程、文档、工作流编排与整体发行包**，不改变也不限制上述上游 CC0 原始素材本身的 CC0 公共领域性质。
+
+---
+
+## English Summary (CC BY-NC-SA 4.0 — Strictly Non-Commercial / No Resale)
+
+Copyright (c) 2026 栗子老师 (Douyin: 是栗子老师呀 | GitHub: https://github.com/Dalizi2026/)  
+Official Free Repository: https://github.com/Dalizi2026/lizi-pbr-skill
+
+All original Skill instructions (`SKILL.md`), documentation (`README.md`, `references/`), Blender Cycles Python scripts (`scripts/`), and example presets (`examples/`) in **栗子老师的材质 Skill (`lizi-pbr-skill`)** are licensed under **CC BY-NC-SA 4.0** (https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode).
+
+- **FREE for personal learning, research, and non-commercial sharing** with intact attribution to the official repository (`https://github.com/Dalizi2026/lizi-pbr-skill`) and author (Douyin: `是栗子老师呀`).
+- **STRICTLY NO RESALE**: Repackaging, rebranding, stripping attribution, or selling this Skill (in whole or in part) on marketplaces, paid groups, paid courses, or commercial bundles without written permission from the author is strictly prohibited.
+- **Upstream CC0 Assets**: Bundled Poly Haven HDRIs (`assets/hdri/`), bundled CC0 imperfection maps (`assets/textures/imperfections/`), and on-demand cached Poly Haven textures (`assets/textures/cache/`) remain under their upstream **CC0 1.0 Universal** public-domain license.
+- **Disclaimer**: THE SOFTWARE AND DOCUMENTATION ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
