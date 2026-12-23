@@ -59,6 +59,8 @@ except ImportError:
 
 STUDIO_COLLECTION = "LOOKDEV_CALIB_STUDIO"
 CALIB_WORLD_NAME = "World_Calib_Neutral_HDRI"
+ARCH_WORLD_NAME = "World_Calib_ArchDaylight"
+FLOOR_LL_COLLECTION = "LL_Calib_ExcludeFloor"
 SNAPSHOT_KEY = "_pbr_calib_studio_snapshot"
 
 CALIB_CAM_NAMES = {
@@ -151,7 +153,161 @@ def _save_snapshot_if_needed(scene: bpy.types.Scene) -> None:
     scene[SNAPSHOT_KEY] = json.dumps(snap)
 
 
-VALID_STUDIO_RIGS = ("standard", "metal_darkroom", "jewelry_caustics", "textile_raking", "beverage_backlit")
+def _cleanup_light_linking_collection() -> None:
+    """Remove stale floor light-linking exclusion collection cleanly."""
+    ll_col = bpy.data.collections.get(FLOOR_LL_COLLECTION)
+    if ll_col is not None:
+        bpy.data.collections.remove(ll_col)
+
+
+def _apply_floor_light_linking(
+    floor_obj: Optional[bpy.types.Object],
+    exclude_lights: Sequence[bpy.types.Object],
+) -> List[str]:
+    """Use Blender 5.2.1 Cycles Light Linking to exclude rim/overhead lights from floor glare.
+
+    Verified 5.2.1 API: `CollectionObject` has no `.name`/`.object` — index `collection_objects[0]`
+    directly on a dedicated single-object exclusion collection.
+    """
+    _cleanup_light_linking_collection()
+    if floor_obj is None or not exclude_lights:
+        return []
+    ll_col = bpy.data.collections.new(FLOOR_LL_COLLECTION)
+    ll_col.objects.link(floor_obj)
+    if len(ll_col.collection_objects) > 0:
+        ll_col.collection_objects[0].light_linking.link_state = "EXCLUDE"
+    linked_names: List[str] = []
+    for lobj in exclude_lights:
+        if lobj is not None and hasattr(lobj, "light_linking"):
+            lobj.light_linking.receiver_collection = ll_col
+            linked_names.append(lobj.name)
+    return linked_names
+
+
+def _build_arch_daylight_world(
+    front_az_deg: float = 0.0,
+    sun_elevation_deg: float = 28.0,
+    sun_rotation_deg: float = 42.0,
+    strength: Optional[float] = None,
+) -> tuple[bpy.types.World, dict]:
+    """Build Blender 5.2.1 physical daylight sky (`MULTIPLE_SCATTERING`, `aerosol_density`).
+
+    NOTE: `'NISHITA'` and `dust_density` were removed/renamed in Blender 5.2.1!
+    """
+    world = bpy.data.worlds.get(ARCH_WORLD_NAME)
+    if world is None:
+        world = bpy.data.worlds.new(ARCH_WORLD_NAME)
+    world.use_fake_user = True
+    nt = world.node_tree
+    if nt is None:
+        raise RuntimeError(f"World '{ARCH_WORLD_NAME}' has no node_tree.")
+    nt.nodes.clear()
+
+    str_val = float(strength) if strength is not None else 0.35
+    rot_deg = float(sun_rotation_deg) + float(front_az_deg)
+    el_deg = max(4.0, min(85.0, float(sun_elevation_deg)))
+
+    sky = add_node(nt, "ShaderNodeTexSky", (-380, 100), "Arch_Physical_Sky")
+    sky.sky_type = "MULTIPLE_SCATTERING"
+    sky.sun_disc = True
+    sky.sun_elevation = math.radians(el_deg)
+    sky.sun_rotation = math.radians(rot_deg)
+    sky.air_density = 1.2
+    sky.aerosol_density = 1.0
+    sky.ozone_density = 1.0
+
+    bg = add_node(nt, "ShaderNodeBackground", (-80, 100), "BG_Arch_Daylight")
+    sock_by_id(bg.inputs, "Strength").default_value = str_val
+    nt.links.new(sock_by_id(sky.outputs, "Color"), sock_by_id(bg.inputs, "Color"))
+
+    w_out = add_node(nt, "ShaderNodeOutputWorld", (180, 100), "World_Output")
+    nt.links.new(sock_by_id(bg.outputs, "Background"), sock_by_id(w_out.inputs, "Surface"))
+
+    info = {
+        "world_name": world.name,
+        "sky_type": "MULTIPLE_SCATTERING",
+        "sun_elevation_deg": el_deg,
+        "sun_rotation_deg": rot_deg,
+        "strength": str_val,
+        "hdri_source": "procedural_multiple_scattering_sky",
+    }
+    return world, info
+
+
+VALID_STUDIO_RIGS = (
+    "neutral_commercial",
+    "wabi_mineral",
+    "cold_warm_contour",
+    "editorial_bright",
+    "arch_interior",
+    "standard",
+    "neutral",
+    "luxury_dark",
+    "metal_darkroom",
+    "jewelry_caustics",
+    "textile_raking",
+    "beverage_backlit",
+    "arch_daylight",
+)
+
+VALID_SURFACE_PRESETS = (
+    "clean_paper",
+    "warm_limestone",
+    "mineral_plaster",
+    "dark_slate",
+)
+
+_SURFACE_PRESET_SPECS = {
+    "clean_paper": {
+        "albedo": 0.36,
+        "rgb": (0.370, 0.362, 0.348),
+        "roughness": 0.66,
+        "specular": 0.10,
+        "diffuse_roughness": 0.50,
+        "macro_scale": 6.0,
+        "macro_delta": 0.04,
+        "grit_scale": 1400.0,
+        "bump_strength": 0.08,
+        "bump_distance": 0.00004,
+    },
+    "warm_limestone": {
+        "albedo": 0.32,
+        "rgb": (0.336, 0.320, 0.296),
+        "roughness": 0.60,
+        "specular": 0.12,
+        "diffuse_roughness": 0.48,
+        "macro_scale": 3.5,
+        "macro_delta": 0.10,
+        "grit_scale": 820.0,
+        "bump_strength": 0.20,
+        "bump_distance": 0.00018,
+    },
+    "mineral_plaster": {
+        "albedo": 0.12,
+        "rgb": (0.126, 0.120, 0.112),
+        "roughness": 0.68,
+        "specular": 0.10,
+        "diffuse_roughness": 0.52,
+        "macro_scale": 2.4,
+        "macro_delta": 0.18,
+        "grit_scale": 680.0,
+        "bump_strength": 0.26,
+        "bump_distance": 0.00022,
+    },
+    "dark_slate": {
+        "albedo": 0.013,
+        "rgb": (0.013, 0.0132, 0.014),
+        "roughness": 0.28,
+        "specular": 0.22,
+        "diffuse_roughness": 0.30,
+        "macro_scale": 4.2,
+        "macro_delta": 0.16,
+        "grit_scale": 1100.0,
+        "bump_strength": 0.12,
+        "bump_distance": 0.00006,
+        "radial_vignette": True,
+    },
+}
 
 
 def _build_calib_world(
@@ -162,10 +318,12 @@ def _build_calib_world(
     glossy_clamp: float,
     show_hdri_bg: bool = False,
     camera_bg_grey: float = 0.07,
+    camera_bg_rgb: Optional[tuple[float, float, float]] = None,
     hdri_contrast: float = 1.0,
     studio_mood: str = "neutral",
     add_commercial_key_rim: bool = False,
     studio_rig: str = "standard",
+    front_az_deg: float = 0.0,
 ) -> tuple[bpy.types.World, dict]:
     world = bpy.data.worlds.get(CALIB_WORLD_NAME)
     if world is None:
@@ -177,21 +335,32 @@ def _build_calib_world(
     nt.nodes.clear()
 
     hdri_path, meta = resolve_hdri_path(hdri_preset)
-    rot_deg = float(rotation_deg if rotation_deg is not None else meta.get("recommended_rotation_deg", 45.0))
+    base_rot = float(rotation_deg if rotation_deg is not None else meta.get("recommended_rotation_deg", 45.0))
+    rot_deg = base_rot + float(front_az_deg)
     base_rec_str = float(meta.get("recommended_strength", 1.0))
 
     if strength is not None:
         str_val = float(strength)
     else:
-        if studio_rig == "metal_darkroom":
+        if studio_rig == "neutral_commercial":
+            str_val = round(max(0.14, base_rec_str * 0.18), 3)
+        elif studio_rig == "wabi_mineral":
+            str_val = round(max(0.11, base_rec_str * 0.15), 3)
+        elif studio_rig == "cold_warm_contour":
+            # Lifted 0.095x darkroom ambient: crisp contour drama while keeping dark leather/legs readable (no #000 crush!)
+            str_val = round(max(0.055, base_rec_str * 0.095), 4)
+        elif studio_rig == "editorial_bright":
+            # Controlled 0.20x daylight HDRI ambient (v2.1.0) so directional window key + black negative-fill sculpt real contrast!
+            str_val = round(max(0.16, base_rec_str * 0.20), 3)
+        elif studio_rig == "metal_darkroom":
             # Ultra-low 0.18x ambient HDRI so V-gradient strip softboxes + black cards sculpt 3-zone reflections!
             str_val = round(max(0.14, base_rec_str * 0.18), 3)
         elif studio_rig == "jewelry_caustics":
             # Minimal 0.12x ambient HDRI so 2 compact pinpoint sparkle keys drive razor-crisp diamond TIR fire & table caustics!
             str_val = round(max(0.10, base_rec_str * 0.12), 3)
         elif studio_rig == "textile_raking":
-            # Low 0.35x ambient HDRI so 34 deg raking key + 45 deg micro-rim carve crisp clay/yarn/leather micro-shadows!
-            str_val = round(max(0.28, base_rec_str * 0.35), 3)
+            # Controlled 0.18x ambient HDRI (v2.1.0) so 34 deg raking key + black neg-fill carve crisp clay/yarn/leather micro-shadows!
+            str_val = round(max(0.14, base_rec_str * 0.18), 3)
         elif studio_rig == "beverage_backlit":
             # Ultra-restrained 0.16x ambient HDRI so glass bottles never catch blinding studio wall glare!
             str_val = round(max(0.12, base_rec_str * 0.16), 3)
@@ -353,9 +522,10 @@ def _build_calib_world(
         # Show the real Poly Haven Studio HDRI directly behind the product in camera!
         nt.links.new(env_shader_out, sock_by_id(w_out.inputs, "Surface"))
     else:
-        # Clean matched dark-studio backdrop (0.022 in luxury_dark -> 100% seamless zero horizon seam!)
+        # Clean matched studio backdrop (seamless zero horizon seam!)
         bg_cam = add_node(nt, "ShaderNodeBackground", (320, -80), "BG_Camera_StudioBackdrop")
-        sock_by_id(bg_cam.inputs, "Color").default_value = (camera_bg_grey, camera_bg_grey, camera_bg_grey, 1.0)
+        bg_c = camera_bg_rgb if camera_bg_rgb is not None else (camera_bg_grey, camera_bg_grey, camera_bg_grey)
+        sock_by_id(bg_cam.inputs, "Color").default_value = (float(bg_c[0]), float(bg_c[1]), float(bg_c[2]), 1.0)
         sock_by_id(bg_cam.inputs, "Strength").default_value = 1.0
 
         mix_cam = add_node(nt, "ShaderNodeMixShader", (560, 80), "Mix_Camera_Backdrop")
@@ -576,11 +746,12 @@ def _apply_area_light_gradient(
     nt.links.new(sock_by_id(em.outputs, "Emission"), sock_by_id(lout.inputs, "Surface"))
 
 
-def _ensure_neg_fill_material() -> bpy.types.Material:
-    neg_mat = ensure_material("M_Calib_NegativeFill_Flag", clear=True)
+def _ensure_neg_fill_material(albedo: float = 0.005, name: str = "M_Calib_NegativeFill_Flag") -> bpy.types.Material:
+    alb = max(0.001, min(0.010, float(albedo)))
+    neg_mat = ensure_material(name, clear=True)
     nnt = neg_mat.node_tree
     diff = add_node(nnt, "ShaderNodeBsdfDiffuse", (0, 0), "NegFill_Diffuse")
-    sock_by_id(diff.inputs, "Color").default_value = (0.0012, 0.0012, 0.0012, 1.0)
+    sock_by_id(diff.inputs, "Color").default_value = (alb, alb, alb, 1.0)
     out = add_node(nnt, "ShaderNodeOutputMaterial", (280, 0), "Output")
     nnt.links.new(sock_by_id(diff.outputs, "BSDF"), sock_by_id(out.inputs, "Surface"))
     return neg_mat
@@ -616,6 +787,8 @@ def _create_beverage_backlit_scrim(
     bmin: Vector,
     bmax: Vector,
     radius: float,
+    front_az_deg: float = 0.0,
+    mood: str = "warm",
 ) -> bpy.types.Object:
     """Narrow translucent backlit diffuser scrim positioned strictly BEHIND bottles (+Y).
 
@@ -624,8 +797,10 @@ def _create_beverage_backlit_scrim(
     """
     hero_w = max(float(bmax.x - bmin.x), radius * 0.65)
     hero_h = max(float(bmax.z - bmin.z), radius * 0.85)
-    scrim_w = hero_w * 0.78
-    scrim_h = hero_h * 0.88
+    scrim_w = hero_w * 1.85
+    scrim_h = hero_h * 1.25
+    is_cool = str(mood).strip().lower() == "cool"
+    scrim_rgb = (0.94, 0.97, 1.0, 1.0) if is_cool else (1.0, 0.90, 0.72, 1.0)
 
     mat = ensure_material("M_Calib_Beverage_BackScrim", clear=True)
     nt = mat.node_tree
@@ -671,11 +846,11 @@ def _create_beverage_backlit_scrim(
 
     strength = add_node(nt, "ShaderNodeMath", (160, 60), "Scrim_Strength")
     strength.operation = "MULTIPLY"
-    sock_by_id(strength.inputs, "Value_001").default_value = 6.8
+    sock_by_id(strength.inputs, "Value_001").default_value = 17.5
     nt.links.new(sock_by_id(mul.outputs, "Value"), sock_by_id(strength.inputs, "Value"))
 
     em = add_node(nt, "ShaderNodeEmission", (360, 60), "Scrim_Emission")
-    sock_by_id(em.inputs, "Color").default_value = (1.0, 0.975, 0.935, 1.0)
+    sock_by_id(em.inputs, "Color").default_value = scrim_rgb
     nt.links.new(sock_by_id(strength.outputs, "Value"), sock_by_id(em.inputs, "Strength"))
 
     out = add_node(nt, "ShaderNodeOutputMaterial", (580, 60), "Output")
@@ -683,7 +858,13 @@ def _create_beverage_backlit_scrim(
 
     me = _create_plane_mesh("Calib_Beverage_BackScrim_Mesh", scrim_w, scrim_h)
     scrim = bpy.data.objects.new("Calib_Beverage_BackScrim", me)
-    scrim.location = Vector((center.x, bmax.y + max(0.08, radius * 1.15), center.z))
+    back_az = math.radians(180.0 + float(front_az_deg))
+    back_dist = max(0.08, (bmax.y - center.y) + radius * 1.15)
+    scrim.location = Vector((
+        center.x + back_dist * math.sin(back_az),
+        center.y - back_dist * math.cos(back_az),
+        center.z,
+    ))
     scrim.rotation_euler = (center - scrim.location).to_track_quat("-Z", "Y").to_euler()
     scrim.data.materials.append(mat)
     scrim.visible_camera = False
@@ -709,22 +890,29 @@ def _create_commercial_area_light(
     irradiance_gain: float,
     spread_deg: float = 75.0,
     gradient_profile: Optional[str] = None,
+    min_z: Optional[float] = None,
+    visible_diffuse: bool = True,
+    visible_glossy: bool = True,
+    visible_transmission: bool = True,
 ) -> bpy.types.Object:
     """Create a spread-compensated, scale-invariant commercial studio Area softbox.
 
-    Energy formula accounts for BOTH inverse-square distance AND narrow-beam `spread` solid angle:
-    `energy = irradiance_gain * pi * dist^2 * sin^2(spread / 2)` -> constant target irradiance on hero
-    across 4cm watches, 15cm phones, and 80cm chairs with ZERO dark-floor blowout!
+    Uses live-verified Cycles 5.2.1 solid-angle cone factor:
+    `cone_factor = max(0.025, 1.0 - cos(spread / 2))`
+    `energy = irradiance_gain * 2 * pi * dist^2 * cone_factor`
+    so wide fills do NOT inflate watts relative to directional keys, while irradiance stays
+    strictly scale-invariant across 4cm watches, 15cm phones, and 80cm chairs.
+    Supports decoupled diffuse vs glossy visibility (`visible_diffuse`, `visible_glossy`).
     """
     ldata = bpy.data.lights.new(name=name, type="AREA")
     ldata.shape = "RECTANGLE"
     ldata.size = max(0.02, float(size_x))
     ldata.size_y = max(0.02, float(size_y))
-    ldata.color = color_rgb
+    ldata.color = (1.0, 1.0, 1.0) if gradient_profile else color_rgb
     dist = max(0.08, radius * float(dist_mult))
     half_rad = math.radians(max(10.0, min(179.0, float(spread_deg))) * 0.5)
-    cone_factor = math.sin(half_rad) ** 2
-    ldata.energy = round(float(irradiance_gain) * math.pi * (dist ** 2) * cone_factor, 4)
+    cone_factor = max(0.025, 1.0 - math.cos(half_rad))
+    ldata.energy = round(float(irradiance_gain) * 2.0 * math.pi * (dist ** 2) * cone_factor, 4)
     if hasattr(ldata, "spread"):
         ldata.spread = math.radians(float(spread_deg))
     if gradient_profile:
@@ -738,10 +926,16 @@ def _create_commercial_area_light(
         -dist * math.cos(el) * math.cos(az),
         dist * math.sin(el),
     ))
-    lobj.location = center + offset
+    loc = center + offset
+    if min_z is not None and loc.z < float(min_z):
+        loc.z = float(min_z)
+    lobj.location = loc
     direction = center - lobj.location
     lobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
     lobj.visible_camera = False
+    lobj.visible_diffuse = bool(visible_diffuse)
+    lobj.visible_glossy = bool(visible_glossy)
+    lobj.visible_transmission = bool(visible_transmission)
     col.objects.link(lobj)
     return lobj
 
@@ -758,6 +952,10 @@ def _create_pinpoint_sparkle_light(
     color_rgb: tuple[float, float, float],
     irradiance_gain: float,
     spread_deg: float = 28.0,
+    min_z: Optional[float] = None,
+    visible_diffuse: bool = True,
+    visible_glossy: bool = True,
+    visible_transmission: bool = True,
 ) -> bpy.types.Object:
     """Create a compact high-intensity pinpoint circular DISK jewelry spotlight (`size 0.03-0.06 m`,
     `spread 25-35 deg`) engineered to project razor-crisp Cycles path-traced diamond & gemstone caustics!
@@ -769,8 +967,8 @@ def _create_pinpoint_sparkle_light(
     dist = max(0.10, radius * float(dist_mult))
     clamped_spread = max(25.0, min(35.0, float(spread_deg)))
     half_rad = math.radians(clamped_spread * 0.5)
-    cone_factor = math.sin(half_rad) ** 2
-    ldata.energy = round(float(irradiance_gain) * math.pi * (dist ** 2) * cone_factor, 4)
+    cone_factor = max(0.025, 1.0 - math.cos(half_rad))
+    ldata.energy = round(float(irradiance_gain) * 2.0 * math.pi * (dist ** 2) * cone_factor, 4)
     if hasattr(ldata, "spread"):
         ldata.spread = math.radians(clamped_spread)
 
@@ -782,12 +980,145 @@ def _create_pinpoint_sparkle_light(
         -dist * math.cos(el) * math.cos(az),
         dist * math.sin(el),
     ))
-    lobj.location = center + offset
+    loc = center + offset
+    if min_z is not None and loc.z < float(min_z):
+        loc.z = float(min_z)
+    lobj.location = loc
     direction = center - lobj.location
     lobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
     lobj.visible_camera = False
+    lobj.visible_diffuse = bool(visible_diffuse)
+    lobj.visible_glossy = bool(visible_glossy)
+    lobj.visible_transmission = bool(visible_transmission)
     col.objects.link(lobj)
     return lobj
+
+
+def _build_textured_surface_material(
+    mat_name: str,
+    surface_preset: Optional[str],
+    base_rgb: tuple[float, float, float],
+    roughness: float,
+    specular: float,
+    *,
+    radius: float = 0.25,
+    radial_fade: bool = True,
+    outer_r: float = 2.5,
+    caustics_active: bool = False,
+) -> bpy.types.Material:
+    """Build multi-scale procedural floor/backdrop surface shader (`clean_paper`, `warm_limestone`,
+    `mineral_plaster`, `dark_slate`) with subtle tonal variation and metric micro-bump."""
+    mat = ensure_material(mat_name, clear=True)
+    cnt = mat.node_tree
+    tc = add_node(cnt, "ShaderNodeTexCoord", (-920, -40), "Surface_Coord")
+    obj_s = sock_by_id(tc.outputs, "Object")
+
+    p = add_node(cnt, "ShaderNodeBsdfPrincipled", (40, 100), "Studio_SatinFloor_BSDF")
+    spec = _SURFACE_PRESET_SPECS.get(surface_preset) if surface_preset else None
+    sock_by_id(p.inputs, "Specular IOR Level").default_value = float(specular)
+    sock_by_id(p.inputs, "Diffuse Roughness").default_value = float(spec["diffuse_roughness"]) if spec else (0.45 if caustics_active else 0.30)
+
+    if spec is not None:
+        # Subtle multi-scale tonal variation around resolved base_rgb + scale-accurate micro-grit
+        inv_r = 1.0 / max(0.08, float(radius))
+        n_macro = add_node(cnt, "ShaderNodeTexNoise", (-660, 260), "Surface_MacroTonal")
+        sock_by_id(n_macro.inputs, "Scale").default_value = float(spec["macro_scale"]) * min(4.0, max(0.4, inv_r * 0.25))
+        sock_by_id(n_macro.inputs, "Detail").default_value = 5.0
+        sock_by_id(n_macro.inputs, "Roughness").default_value = 0.62
+        cnt.links.new(obj_s, sock_by_id(n_macro.inputs, "Vector"))
+
+        delta = float(spec["macro_delta"])
+        c_lo = (max(0.002, base_rgb[0] * (1.0 - delta)), max(0.002, base_rgb[1] * (1.0 - delta)), max(0.002, base_rgb[2] * (1.0 - delta)), 1.0)
+        c_hi = (min(0.84, base_rgb[0] * (1.0 + delta)), min(0.84, base_rgb[1] * (1.0 + delta)), min(0.84, base_rgb[2] * (1.0 + delta)), 1.0)
+        cmix = add_mix(cnt, "RGBA", "MIX", factor=0.5, loc=(-360, 280), label="Surface_Albedo_Var")
+        f_c, a_c, b_c, r_c = mix_sockets(cmix)
+        a_c.default_value = c_lo
+        b_c.default_value = c_hi
+        cnt.links.new(sock_by_id(n_macro.outputs, "Fac"), f_c)
+        if spec.get("radial_vignette"):
+            v_dist = add_node(cnt, "ShaderNodeVectorMath", (-660, 440), "Surface_Vignette_Dist")
+            v_dist.operation = "LENGTH"
+            cnt.links.new(obj_s, sock_by_id(v_dist.inputs, "Vector"))
+
+            v_map = add_node(cnt, "ShaderNodeMapRange", (-460, 440), "Surface_Radial_Vignette")
+            v_map.interpolation_type = "SMOOTHERSTEP"
+            v_map.clamp = True
+            sock_by_id(v_map.inputs, "From Min").default_value = radius * 0.65
+            sock_by_id(v_map.inputs, "From Max").default_value = max(radius * 3.4, outer_r * 0.62)
+            sock_by_id(v_map.inputs, "To Min").default_value = 1.0
+            sock_by_id(v_map.inputs, "To Max").default_value = 0.36
+            cnt.links.new(sock_by_id(v_dist.outputs, "Value"), sock_by_id(v_map.inputs, "Value"))
+
+            v_mul = add_node(cnt, "ShaderNodeVectorMath", (-160, 320), "Surface_Albedo_Vignetted")
+            v_mul.operation = "SCALE"
+            cnt.links.new(r_c, sock_by_id(v_mul.inputs, "Vector"))
+            cnt.links.new(sock_by_id(v_map.outputs, "Result"), sock_by_id(v_mul.inputs, "Scale"))
+            cnt.links.new(sock_by_id(v_mul.outputs, "Vector"), sock_by_id(p.inputs, "Base Color"))
+        else:
+            cnt.links.new(r_c, sock_by_id(p.inputs, "Base Color"))
+
+        rmap = add_node(cnt, "ShaderNodeMapRange", (-360, 80), "Surface_Rough_Var")
+        rmap.clamp = True
+        sock_by_id(rmap.inputs, "From Min").default_value = 0.20
+        sock_by_id(rmap.inputs, "From Max").default_value = 0.80
+        sock_by_id(rmap.inputs, "To Min").default_value = max(0.08, float(roughness) - 0.07)
+        sock_by_id(rmap.inputs, "To Max").default_value = min(0.92, float(roughness) + 0.07)
+        cnt.links.new(sock_by_id(n_macro.outputs, "Fac"), sock_by_id(rmap.inputs, "Value"))
+        cnt.links.new(sock_by_id(rmap.outputs, "Result"), sock_by_id(p.inputs, "Roughness"))
+
+        n_grit = add_node(cnt, "ShaderNodeTexNoise", (-660, -20), "Surface_MicroGrit")
+        sock_by_id(n_grit.inputs, "Scale").default_value = float(spec["grit_scale"])
+        sock_by_id(n_grit.inputs, "Detail").default_value = 7.0
+        sock_by_id(n_grit.inputs, "Roughness").default_value = 0.65
+        cnt.links.new(obj_s, sock_by_id(n_grit.inputs, "Vector"))
+
+        bmp = add_node(cnt, "ShaderNodeBump", (-260, -60), "Surface_MicroBump")
+        sock_by_id(bmp.inputs, "Strength").default_value = float(spec["bump_strength"])
+        sock_by_id(bmp.inputs, "Distance").default_value = float(spec["bump_distance"])
+        sock_by_id(bmp.inputs, "Filter Width").default_value = 0.08
+        cnt.links.new(sock_by_id(n_grit.outputs, "Fac"), sock_by_id(bmp.inputs, "Height"))
+        cnt.links.new(sock_by_id(bmp.outputs, "Normal"), sock_by_id(p.inputs, "Normal"))
+    else:
+        sock_by_id(p.inputs, "Base Color").default_value = (base_rgb[0], base_rgb[1], base_rgb[2], 1.0)
+        sock_by_id(p.inputs, "Roughness").default_value = float(roughness)
+        if caustics_active:
+            fl_n = add_node(cnt, "ShaderNodeTexNoise", (-460, 180), "CausticTable_MicroGrain")
+            sock_by_id(fl_n.inputs, "Scale").default_value = 1400.0
+            sock_by_id(fl_n.inputs, "Detail").default_value = 6.0
+            cnt.links.new(obj_s, sock_by_id(fl_n.inputs, "Vector"))
+            fl_b = add_node(cnt, "ShaderNodeBump", (-220, 180), "CausticTable_MicroBump")
+            sock_by_id(fl_b.inputs, "Strength").default_value = 0.14
+            sock_by_id(fl_b.inputs, "Distance").default_value = 0.00004
+            sock_by_id(fl_b.inputs, "Filter Width").default_value = 0.08
+            cnt.links.new(sock_by_id(fl_n.outputs, "Fac"), sock_by_id(fl_b.inputs, "Height"))
+            cnt.links.new(sock_by_id(fl_b.outputs, "Normal"), sock_by_id(p.inputs, "Normal"))
+
+    out = add_node(cnt, "ShaderNodeOutputMaterial", (580, 60), "Output")
+    if radial_fade:
+        dist_n = add_node(cnt, "ShaderNodeVectorMath", (-500, -240), "Radial_Dist")
+        dist_n.operation = "LENGTH"
+        cnt.links.new(obj_s, sock_by_id(dist_n.inputs, "Vector"))
+
+        fade = add_node(cnt, "ShaderNodeMapRange", (-260, -240), "Horizon_Alpha_Fade")
+        fade.interpolation_type = "SMOOTHERSTEP"
+        fade.clamp = True
+        sock_by_id(fade.inputs, "From Min").default_value = radius * 1.8
+        sock_by_id(fade.inputs, "From Max").default_value = outer_r * 0.88
+        sock_by_id(fade.inputs, "To Min").default_value = 1.0
+        sock_by_id(fade.inputs, "To Max").default_value = 0.0
+        cnt.links.new(sock_by_id(dist_n.outputs, "Value"), sock_by_id(fade.inputs, "Value"))
+
+        tr = add_node(cnt, "ShaderNodeBsdfTransparent", (40, -240), "Horizon_Transparent")
+        sock_by_id(tr.inputs, "Color").default_value = (1.0, 1.0, 1.0, 1.0)
+
+        mix_f = add_node(cnt, "ShaderNodeMixShader", (340, 60), "Seamless_Floor_Fade")
+        cnt.links.new(sock_by_id(fade.outputs, "Result"), sock_by_id(mix_f.inputs, "Fac"))
+        cnt.links.new(sock_by_id(tr.outputs, "BSDF"), sock_by_id(mix_f.inputs, "Shader"))
+        cnt.links.new(sock_by_id(p.outputs, "BSDF"), sock_by_id(mix_f.inputs, "Shader_001"))
+        cnt.links.new(sock_by_id(mix_f.outputs, "Shader"), sock_by_id(out.inputs, "Surface"))
+    else:
+        cnt.links.new(sock_by_id(p.outputs, "BSDF"), sock_by_id(out.inputs, "Surface"))
+    return mat
 
 
 def activate_calib_studio(
@@ -797,10 +1128,10 @@ def activate_calib_studio(
     strength: Optional[float] = None,
     glossy_clamp: float = 1.0,
     view_transform: str = "AgX",
-    look: str = "AgX - Base Contrast",
-    exposure: float = 0.0,
+    look: Optional[str] = None,
+    exposure: Optional[float] = None,
     target_objects: Optional[Sequence[Any]] = None,
-    add_cyclorama: bool = True,
+    add_cyclorama: Optional[bool] = None,
     add_neg_fill: bool = False,
     show_hdri_bg: bool = False,
     optical_tier: str = "standard",
@@ -808,45 +1139,101 @@ def activate_calib_studio(
     hdri_contrast: Optional[float] = None,
     camera_bg_grey: Optional[float] = None,
     floor_albedo: Optional[float] = None,
+    floor_roughness: Optional[float] = None,
+    floor_specular: Optional[float] = None,
+    floor_glare_free: bool = True,
+    floor_light_linking: bool = True,
     add_commercial_key_rim: bool = False,
     studio_rig: str = "standard",
     enable_caustics: bool = False,
+    front_az_deg: float = 0.0,
+    preserve_camera: bool = False,
+    samples: int = 112,
+    sun_elevation_deg: float = 28.0,
+    sun_rotation_deg: float = 42.0,
+    surface: Optional[str] = None,
+    mood: str = "warm",
+    preview: bool = False,
 ) -> dict:
-    """Activate non-destructive `SUB 3A` Real Poly Haven HDRI / Commercial Lookdev Calibration Studio.
+    """Activate non-destructive Commercial Lookdev Calibration Studio (Blender 5.2.1 LTS, v2.1.0).
 
-    Specialized Commercial Lookdev Calibration Rigs (`studio_rig`, Skill v1.3):
-    - `"standard"` (default): classic neutral or `luxury_dark` HDRI calibration studio.
-    - `"metal_darkroom"`: Ultra-low ambient HDRI (`0.18x`) + 2 V-Gradient Softbox Strip Area Lights
-      + overhead hairline strip + off-camera matte-black negative-fill reflection cards sculpting crisp
-      white-silver-black 3-zone metallic transitions & recessed socket shadows (Watches, Pens, Brass
-      Microscopes, PC Chassis). Pass `enable_caustics=True` to unlock sharp Cycles caustics + pinpoint keys.
-    - `"jewelry_caustics"`: Minimal ambient HDRI (`0.12x`) + 2 compact high-intensity pinpoint jewelry
-      sparkle keys (`size 0.03-0.06 m`, narrow `28-32 deg` spread) + restrained V-gradient fill + dark
-      extinction cards over a semi-matte satin velvet/stone table (`Roughness 0.42`), locking Cycles
-      `max_bounces=24`, `transmission_bounces=16`, `glossy_bounces=12`, `caustics_reflective=True`,
-      `caustics_refractive=True`, `blur_glossy=0.05`, `sample_clamp_indirect=0.0` for razor-crisp
-      diamond fire & genuine sparkling table caustics!
-    - `"textile_raking"`: Low ambient HDRI (`0.35x`) + lifted `34 deg` raking directional key softbox
-      (`spread=60 deg`) + opposing cool-neutral shadow fill (`1:5` ratio) + soft back sheen kicker +
-      `45 deg` high-elevation grazing micro-rim accent illuminating ceramic neck collars, woven linen tops,
-      and leather bolsters with crisp tactile surface grain.
-    - `"beverage_backlit"`: Restrained ambient HDRI (`0.16x`) + narrow backlit translucent diffuser
-      scrim strictly BEHIND bottles (glowing jewel liquids!) + 2 tall razor-thin `1:9` vertical edge
-      rim strips flanking left/right + front-center camera-invisible matte-black negative-fill card
-      (crystal-clear front glass, ZERO white blowout!) + elevated soft label key.
+    12 Verified Commercial Lookdev Rigs (`studio_rig`):
+    - `"neutral_commercial"` (#1 default): 5500K neutral key + decoupled glossy silks + >=4.5:1 Key:Fill
+      + 2 mandatory matte-black negative-fill flags + `dark_slate` (or custom `surface`) sweep. Zero color wash!
+    - `"editorial_bright"`: Directional raking window key (>=4.0:1 Key:Fill), restrained `0.20x` HDRI,
+      2 matte-black negative-fill flags, and textured surface (`warm_limestone` default).
+    - `"wabi_mineral"`: Moody side-window natural light (`>=4.0:1`), dark textured `mineral_plaster`
+      floor & off-hero limewash rear wall + 2 black negative-fill flags for ceramics, stoneware & craft wood.
+    - `"cold_warm_contour"`: Flagship darkroom with decoupled glossy-ONLY silhouette rims (`visible_diffuse=False`
+      so matte blacks never tint orange!), >=5:1 Key:Falloff, and 2 black negative-fill flags.
+    - `"textile_raking"`: True >=4.4:1 directional raking key + decoupled diffuse fill + 2 black neg-fill flags.
+    - `"beverage_backlit"`: Cohesive darkfield (`mood="warm"` default for amber/whiskey, `mood="cool"` for icy spirits)
+      + backlit transmission scrim + glossy-free label fill + `blur_glossy=0.25`.
+    - `"arch_interior"`: Inside-corner camera + real contrasting rear architectural room geometry (dark recessed
+      doorway, bronze frame, bright window + dark mullions, oak rear floor) for authentic mirror reflections!
+    - `"jewelry_caustics"`: Compact pinpoint sparkle keys + `sample_clamp_indirect=28.0`, `blur_glossy=0.05` + black flags.
+    - `"metal_darkroom"`, `"luxury_dark"`, `"arch_daylight"`, `"standard"`/`"neutral"`.
     """
-    mood = str(studio_mood).strip().lower()
-    if mood not in ("neutral", "luxury_dark"):
+    s_mood = str(studio_mood).strip().lower()
+    if s_mood not in ("neutral", "luxury_dark"):
         raise ValueError(f"Unknown studio_mood '{studio_mood}'. Valid: 'neutral', 'luxury_dark'.")
+
+    bev_mood = str(mood or "warm").strip().lower()
+    if bev_mood not in ("warm", "cool"):
+        raise ValueError(f"Unknown mood '{mood}'. Valid: 'warm', 'cool'.")
 
     rig = str(studio_rig or "standard").strip().lower()
     if rig not in VALID_STUDIO_RIGS:
         raise ValueError(f"Unknown studio_rig '{studio_rig}'. Valid: {VALID_STUDIO_RIGS}.")
 
+    if surface is not None:
+        surf_key: Optional[str] = str(surface).strip().lower()
+        if surf_key not in VALID_SURFACE_PRESETS:
+            raise ValueError(f"Unknown surface '{surface}'. Valid: {VALID_SURFACE_PRESETS}.")
+    elif rig == "neutral_commercial":
+        surf_key = "dark_slate"
+    elif rig == "editorial_bright":
+        surf_key = "warm_limestone"
+    elif rig == "wabi_mineral":
+        surf_key = "mineral_plaster"
+    else:
+        surf_key = None
+
+    effective_samples = 48 if preview else max(1, int(samples))
+
+    if rig == "neutral":
+        rig = "standard"
+        s_mood = "neutral"
+    elif rig == "luxury_dark":
+        s_mood = "luxury_dark"
+        add_commercial_key_rim = True
+
+    if add_cyclorama is None:
+        resolved_cyclorama = rig not in ("arch_daylight", "arch_interior")
+    else:
+        resolved_cyclorama = bool(add_cyclorama)
+
     caustics_active = (rig == "jewelry_caustics") or bool(enable_caustics)
+    az_off = float(front_az_deg)
+
+    if look is None:
+        if rig == "standard" and s_mood == "neutral" and not add_commercial_key_rim:
+            resolved_look = "AgX - Base Contrast"
+        else:
+            resolved_look = "AgX - Medium High Contrast"
+    else:
+        resolved_look = str(look)
 
     if hdri_contrast is None:
-        if rig == "jewelry_caustics":
+        if rig == "neutral_commercial":
+            resolved_contrast = 1.35
+        elif rig == "wabi_mineral":
+            resolved_contrast = 1.18
+        elif rig == "cold_warm_contour":
+            resolved_contrast = 1.48
+        elif rig == "editorial_bright":
+            resolved_contrast = 1.10
+        elif rig == "jewelry_caustics":
             resolved_contrast = 1.50
         elif rig == "metal_darkroom":
             resolved_contrast = 1.45
@@ -854,7 +1241,7 @@ def activate_calib_studio(
             resolved_contrast = 1.35
         elif rig == "textile_raking":
             resolved_contrast = 1.18
-        elif mood == "luxury_dark":
+        elif s_mood == "luxury_dark" or rig == "luxury_dark":
             resolved_contrast = 1.40
         elif hdri_preset == "high_contrast_strip":
             resolved_contrast = 1.25
@@ -863,23 +1250,119 @@ def activate_calib_studio(
     else:
         resolved_contrast = float(hdri_contrast)
 
-    is_dark_rig = (mood == "luxury_dark") or (rig in ("metal_darkroom", "jewelry_caustics", "beverage_backlit"))
-    resolved_bg_grey = (
-        float(camera_bg_grey)
-        if camera_bg_grey is not None
-        else (0.015 if rig == "beverage_backlit" else (0.016 if rig == "jewelry_caustics" else (0.017 if is_dark_rig else 0.07)))
+    is_dark_rig = (s_mood == "luxury_dark") or (
+        rig in ("neutral_commercial", "cold_warm_contour", "luxury_dark", "metal_darkroom", "jewelry_caustics", "beverage_backlit")
     )
-    resolved_floor_alb = (
-        float(floor_albedo)
-        if floor_albedo is not None
-        else (0.034 if caustics_active else (0.016 if rig == "beverage_backlit" else (0.018 if is_dark_rig else 0.10)))
-    )
-    # Semi-matte satin velvet/stone table (Roughness 0.42 in 0.35-0.50) when caustics are active so Cycles
-    # projects razor-crisp white & spectral caustic star patterns onto the table instead of blurry mirror glare!
-    resolved_floor_rough = (
-        0.42 if caustics_active
-        else (0.20 if rig == "beverage_backlit" else (0.22 if is_dark_rig else 0.28))
-    )
+    if camera_bg_grey is not None:
+        resolved_bg_grey = float(camera_bg_grey)
+    elif surf_key == "clean_paper":
+        resolved_bg_grey = 0.42
+    elif surf_key == "warm_limestone":
+        resolved_bg_grey = 0.36
+    elif surf_key == "mineral_plaster":
+        resolved_bg_grey = 0.085
+    elif surf_key == "dark_slate":
+        resolved_bg_grey = 0.011
+    elif rig == "editorial_bright":
+        resolved_bg_grey = 0.36
+    elif rig == "wabi_mineral":
+        resolved_bg_grey = 0.085
+    elif rig == "textile_raking" and s_mood != "luxury_dark":
+        resolved_bg_grey = 0.14
+    elif rig == "cold_warm_contour":
+        resolved_bg_grey = 0.014
+    elif rig == "beverage_backlit":
+        resolved_bg_grey = 0.016
+    elif rig == "jewelry_caustics":
+        resolved_bg_grey = 0.016
+    elif is_dark_rig:
+        resolved_bg_grey = 0.016
+    else:
+        resolved_bg_grey = 0.07
+
+    if rig == "editorial_bright" or surf_key == "warm_limestone":
+        resolved_bg_rgb = (min(0.85, resolved_bg_grey * 1.04), min(0.85, resolved_bg_grey * 1.00), min(0.85, resolved_bg_grey * 0.94))
+    elif rig == "wabi_mineral" or surf_key == "mineral_plaster":
+        resolved_bg_rgb = (resolved_bg_grey * 1.05, resolved_bg_grey * 1.00, resolved_bg_grey * 0.93)
+    elif rig == "beverage_backlit" and bev_mood == "warm":
+        resolved_bg_rgb = (resolved_bg_grey * 1.25, resolved_bg_grey * 0.88, resolved_bg_grey * 0.58)
+    elif rig == "beverage_backlit" and bev_mood == "cool":
+        resolved_bg_rgb = (resolved_bg_grey * 0.92, resolved_bg_grey * 0.98, resolved_bg_grey * 1.12)
+    elif rig == "textile_raking" and s_mood != "luxury_dark":
+        resolved_bg_rgb = (resolved_bg_grey * 1.04, resolved_bg_grey * 1.00, resolved_bg_grey * 0.94)
+    else:
+        resolved_bg_rgb = (resolved_bg_grey, resolved_bg_grey, resolved_bg_grey)
+
+    surf_spec = _SURFACE_PRESET_SPECS.get(surf_key) if surf_key else None
+    if floor_albedo is not None:
+        resolved_floor_alb = float(floor_albedo)
+    elif surf_spec is not None:
+        resolved_floor_alb = float(surf_spec["albedo"])
+    elif rig == "textile_raking" and s_mood != "luxury_dark":
+        resolved_floor_alb = 0.18
+    elif caustics_active:
+        resolved_floor_alb = 0.034
+    elif rig == "cold_warm_contour":
+        resolved_floor_alb = 0.017
+    elif rig in ("metal_darkroom", "luxury_dark"):
+        resolved_floor_alb = 0.012
+    elif rig == "beverage_backlit":
+        resolved_floor_alb = 0.014
+    else:
+        resolved_floor_alb = 0.10
+
+    if surf_spec is not None and floor_albedo is None:
+        resolved_floor_rgb = tuple(float(c) for c in surf_spec["rgb"])
+    elif rig == "editorial_bright" or surf_key == "warm_limestone":
+        resolved_floor_rgb = (min(0.85, resolved_floor_alb * 1.05), min(0.85, resolved_floor_alb * 1.00), min(0.85, resolved_floor_alb * 0.93))
+    elif rig == "wabi_mineral" or surf_key == "mineral_plaster":
+        resolved_floor_rgb = (resolved_floor_alb * 1.05, resolved_floor_alb * 1.00, resolved_floor_alb * 0.93)
+    elif rig == "textile_raking" and s_mood != "luxury_dark":
+        resolved_floor_rgb = (resolved_floor_alb * 1.04, resolved_floor_alb * 1.00, resolved_floor_alb * 0.94)
+    else:
+        resolved_floor_rgb = (resolved_floor_alb, resolved_floor_alb, resolved_floor_alb)
+
+    if floor_roughness is not None:
+        resolved_floor_rough = float(floor_roughness)
+    elif surf_spec is not None:
+        resolved_floor_rough = float(surf_spec["roughness"])
+    elif rig == "textile_raking" and s_mood != "luxury_dark":
+        resolved_floor_rough = 0.48
+    elif caustics_active:
+        resolved_floor_rough = 0.42
+    elif rig == "cold_warm_contour":
+        resolved_floor_rough = 0.36 if floor_glare_free else 0.22
+    elif rig == "beverage_backlit":
+        resolved_floor_rough = 0.34 if floor_glare_free else 0.20
+    elif is_dark_rig:
+        resolved_floor_rough = 0.38 if floor_glare_free else 0.22
+    else:
+        resolved_floor_rough = 0.30 if floor_glare_free else 0.28
+
+    if floor_specular is not None:
+        resolved_floor_spec = float(floor_specular)
+    elif surf_spec is not None:
+        resolved_floor_spec = float(surf_spec["specular"])
+    elif rig == "textile_raking" and s_mood != "luxury_dark":
+        resolved_floor_spec = 0.14
+    elif caustics_active:
+        resolved_floor_spec = 0.28
+    elif rig == "cold_warm_contour" and floor_glare_free:
+        resolved_floor_spec = 0.06
+    elif rig in ("metal_darkroom", "luxury_dark") and floor_glare_free:
+        resolved_floor_spec = 0.04
+    elif is_dark_rig and floor_glare_free:
+        resolved_floor_spec = 0.10
+    else:
+        resolved_floor_spec = 0.38 if floor_glare_free else 0.45
+
+    if exposure is not None:
+        resolved_exposure = float(exposure)
+    elif rig == "cold_warm_contour":
+        resolved_exposure = -0.10
+    else:
+        resolved_exposure = 0.0
+
     if caustics_active:
         effective_optical_tier = "diamond_caustics"
     elif rig == "beverage_backlit" and str(optical_tier).lower() == "standard":
@@ -888,9 +1371,10 @@ def activate_calib_studio(
         effective_optical_tier = optical_tier
 
     scene = bpy.context.scene
+    existing_cam = scene.camera
     _save_snapshot_if_needed(scene)
 
-    # Temporarily silence user's original lights during neutral material calibration
+    # Temporarily silence user's original lights during studio calibration
     for obj in scene.objects:
         if obj.type == "LIGHT" and not any(c.name == STUDIO_COLLECTION for c in obj.users_collection):
             obj.hide_viewport = True
@@ -900,20 +1384,22 @@ def activate_calib_studio(
     col.hide_viewport = False
     col.hide_render = False
     _clear_collection_objects(col)
+    _cleanup_light_linking_collection()
 
     center, bmin, bmax, radius = _compute_hero_bounds(scene, target_objects)
+    min_light_z = float(bmin.z) + radius * 0.25
+
     engine_info = configure_cycles_engine(
         scene=scene,
-        samples=64,
+        samples=effective_samples,
         device="GPU",
         view_transform=view_transform,
-        look=look,
-        exposure=exposure,
+        look=resolved_look,
+        exposure=resolved_exposure,
         optical_tier=effective_optical_tier,
     )
 
     if caustics_active:
-        # Skill v1.3: Exact unclamped crisp caustic light-transport settings!
         cy = scene.cycles
         cy.max_bounces = 24
         cy.diffuse_bounces = 6
@@ -925,81 +1411,58 @@ def activate_calib_studio(
         cy.caustics_refractive = True
         cy.blur_glossy = 0.05
         cy.sample_clamp_direct = 0.0
-        cy.sample_clamp_indirect = 0.0
+        cy.sample_clamp_indirect = 28.0
         engine_info.update({
             "caustics_enabled": True,
             "max_bounces": 24,
             "transmission_bounces": 16,
             "glossy_bounces": 12,
             "blur_glossy": 0.05,
-            "sample_clamp_indirect": 0.0,
+            "sample_clamp_indirect": 28.0,
         })
 
-    world, world_info = _build_calib_world(
-        hdri_preset=hdri_preset,
-        grayscale=grayscale,
-        rotation_deg=rotation_deg,
-        strength=strength,
-        glossy_clamp=glossy_clamp,
-        show_hdri_bg=show_hdri_bg,
-        camera_bg_grey=resolved_bg_grey,
-        hdri_contrast=resolved_contrast,
-        studio_mood=mood,
-        add_commercial_key_rim=bool(add_commercial_key_rim),
-        studio_rig=rig,
-    )
+    if rig in ("arch_daylight", "arch_interior"):
+        world, world_info = _build_arch_daylight_world(
+            front_az_deg=az_off,
+            sun_elevation_deg=sun_elevation_deg,
+            sun_rotation_deg=sun_rotation_deg,
+            strength=strength if strength is not None else (0.28 if rig == "arch_interior" else 0.35),
+        )
+    else:
+        world, world_info = _build_calib_world(
+            hdri_preset=hdri_preset,
+            grayscale=grayscale,
+            rotation_deg=rotation_deg,
+            strength=strength,
+            glossy_clamp=glossy_clamp,
+            show_hdri_bg=show_hdri_bg,
+            camera_bg_grey=resolved_bg_grey,
+            camera_bg_rgb=resolved_bg_rgb,
+            hdri_contrast=resolved_contrast,
+            studio_mood=s_mood,
+            add_commercial_key_rim=bool(add_commercial_key_rim),
+            studio_rig=rig if rig != "luxury_dark" else "standard",
+            front_az_deg=az_off,
+        )
     scene.world = world
 
     created_objs: List[str] = []
+    floor_obj: Optional[bpy.types.Object] = None
 
-    # 1. Seamless Satin Studio Pedestal Sweep (subtle contact reflections + smooth 360° horizon alpha fade!)
-    if add_cyclorama:
+    # 1. Seamless Satin / Textured Studio Pedestal Sweep (multi-scale procedural surface + smooth 360° horizon alpha fade!)
+    if resolved_cyclorama:
         outer_r = radius * 10.0
-        cyc_mat = ensure_material("M_Calib_Studio_SatinFloor", clear=True)
-        cnt = cyc_mat.node_tree
-        tc = add_node(cnt, "ShaderNodeTexCoord", (-720, -140), "Floor_Coord")
-        dist_n = add_node(cnt, "ShaderNodeVectorMath", (-500, -140), "Radial_Dist")
-        dist_n.operation = "LENGTH"
-        cnt.links.new(sock_by_id(tc.outputs, "Object"), sock_by_id(dist_n.inputs, "Vector"))
-
-        fade = add_node(cnt, "ShaderNodeMapRange", (-280, -140), "Horizon_Alpha_Fade")
-        fade.interpolation_type = "SMOOTHERSTEP"
-        fade.clamp = True
-        sock_by_id(fade.inputs, "From Min").default_value = radius * 1.8
-        sock_by_id(fade.inputs, "From Max").default_value = outer_r * 0.88
-        sock_by_id(fade.inputs, "To Min").default_value = 1.0
-        sock_by_id(fade.inputs, "To Max").default_value = 0.0
-        cnt.links.new(sock_by_id(dist_n.outputs, "Value"), sock_by_id(fade.inputs, "Value"))
-
-        p = add_node(cnt, "ShaderNodeBsdfPrincipled", (0, 80), "Studio_SatinFloor_BSDF")
-        sock_by_id(p.inputs, "Base Color").default_value = (resolved_floor_alb, resolved_floor_alb, resolved_floor_alb, 1.0)
-        sock_by_id(p.inputs, "Roughness").default_value = resolved_floor_rough
-        sock_by_id(p.inputs, "Specular IOR Level").default_value = 0.30 if caustics_active else 0.45
-        sock_by_id(p.inputs, "Diffuse Roughness").default_value = 0.45 if caustics_active else 0.25
-        if caustics_active:
-            # Fine satin dark slate/velvet micro-grain so table catches sparkling diamond caustics crisply!
-            fl_n = add_node(cnt, "ShaderNodeTexNoise", (-460, 180), "CausticTable_MicroGrain")
-            sock_by_id(fl_n.inputs, "Scale").default_value = 1400.0
-            sock_by_id(fl_n.inputs, "Detail").default_value = 6.0
-            cnt.links.new(sock_by_id(tc.outputs, "Object"), sock_by_id(fl_n.inputs, "Vector"))
-            fl_b = add_node(cnt, "ShaderNodeBump", (-220, 180), "CausticTable_MicroBump")
-            sock_by_id(fl_b.inputs, "Strength").default_value = 0.14
-            sock_by_id(fl_b.inputs, "Distance").default_value = 0.00004
-            sock_by_id(fl_b.inputs, "Filter Width").default_value = 0.08
-            cnt.links.new(sock_by_id(fl_n.outputs, "Fac"), sock_by_id(fl_b.inputs, "Height"))
-            cnt.links.new(sock_by_id(fl_b.outputs, "Normal"), sock_by_id(p.inputs, "Normal"))
-
-        tr = add_node(cnt, "ShaderNodeBsdfTransparent", (0, -240), "Horizon_Transparent")
-        sock_by_id(tr.inputs, "Color").default_value = (1.0, 1.0, 1.0, 1.0)
-
-        mix_f = add_node(cnt, "ShaderNodeMixShader", (320, 40), "Seamless_Floor_Fade")
-        cnt.links.new(sock_by_id(fade.outputs, "Result"), sock_by_id(mix_f.inputs, "Fac"))
-        cnt.links.new(sock_by_id(tr.outputs, "BSDF"), sock_by_id(mix_f.inputs, "Shader"))
-        cnt.links.new(sock_by_id(p.outputs, "BSDF"), sock_by_id(mix_f.inputs, "Shader_001"))
-
-        out = add_node(cnt, "ShaderNodeOutputMaterial", (560, 40), "Output")
-        cnt.links.new(sock_by_id(mix_f.outputs, "Shader"), sock_by_id(out.inputs, "Surface"))
-
+        cyc_mat = _build_textured_surface_material(
+            "M_Calib_Studio_SatinFloor",
+            surf_key,
+            resolved_floor_rgb,
+            resolved_floor_rough,
+            resolved_floor_spec,
+            radius=radius,
+            radial_fade=True,
+            outer_r=outer_r,
+            caustics_active=caustics_active,
+        )
         floor_mesh = _create_seamless_disc_mesh("Calib_Floor_StudioSweep_Mesh", outer_r, segments=96)
         floor_obj = bpy.data.objects.new("Calib_Floor_StudioSweep", floor_mesh)
         floor_obj.location = (center.x, center.y, bmin.z - max(0.0002, radius * 0.0008))
@@ -1007,211 +1470,497 @@ def activate_calib_studio(
         col.objects.link(floor_obj)
         created_objs.append(floor_obj.name)
 
-    # 2. Optional Off-Camera `#050505` Negative-Fill Flags (OFF by default so real HDRI softboxes stay unobstructed!)
+    # 2. Optional Off-Camera Matte-Black Negative-Fill Flags
+    neg_fill_objects: List[str] = []
     if add_neg_fill:
-        neg_mat = ensure_material("M_Calib_NegativeFill_Flag", clear=True)
-        nnt = neg_mat.node_tree
-        diff = add_node(nnt, "ShaderNodeBsdfDiffuse", (0, 0), "NegFill_Diffuse")
-        sock_by_id(diff.inputs, "Color").default_value = (0.0015, 0.0015, 0.0015, 1.0)
-        out = add_node(nnt, "ShaderNodeOutputMaterial", (280, 0), "Output")
-        nnt.links.new(sock_by_id(diff.outputs, "BSDF"), sock_by_id(out.inputs, "Surface"))
-
-        for side_label, sign in (("Left", -1.0), ("Right", 1.0)):
-            flag_mesh = _create_plane_mesh(f"Calib_NegFill_{side_label}_Mesh", radius * 1.4, radius * 1.6)
-            flag_obj = bpy.data.objects.new(f"Calib_NegFill_{side_label}", flag_mesh)
-            flag_obj.location = (center.x + sign * radius * 3.2, center.y - radius * 0.6, center.z + radius * 0.35)
-            direction = center - flag_obj.location
-            flag_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-            flag_obj.data.materials.append(neg_mat)
-            flag_obj.visible_camera = False
-            flag_obj.visible_shadow = False
-            flag_obj.visible_diffuse = False
-            flag_obj.visible_glossy = True
-            flag_obj.visible_transmission = True
-            col.objects.link(flag_obj)
+        neg_mat = _ensure_neg_fill_material(albedo=0.005)
+        for side_label, base_az in (("Left", -78.0), ("Right", 78.0)):
+            az_r = math.radians(base_az + az_off)
+            floc = Vector((
+                center.x + radius * 3.25 * math.sin(az_r),
+                center.y - radius * 3.25 * math.cos(az_r),
+                max(min_light_z, center.z + radius * 0.35),
+            ))
+            flag_obj = _create_neg_fill_card(
+                f"Calib_NegFill_{side_label}", col, radius * 1.4, radius * 1.6,
+                floc, center, neg_mat, visible_transmission=True,
+            )
             created_objs.append(flag_obj.name)
+            neg_fill_objects.append(flag_obj.name)
 
-    # 2b. Specialized Commercial Lookdev Calibration Rigs (Skill v1.2) OR Standard Commercial Key/Rim
+    # 2b. Specialized Commercial Lookdev Calibration Rigs (12 Verified Photographic Rigs)
     commercial_lights: List[str] = []
     rig_objects: List[str] = []
+    floor_exclude_lights: List[bpy.types.Object] = []
 
-    if rig == "metal_darkroom":
-        # 2 V-Gradient Softbox Strip Area Lights + subtle overhead hairline + matte-black negative-fill cards
+    def _spawn_neg_flags(specs: Sequence[tuple[str, float, float, float, float, float]], albedo: float = 0.005) -> None:
+        nf_mat = _ensure_neg_fill_material(albedo=albedo)
+        for cname, caz, cel, cdm, cw_m, ch_m in specs:
+            az_r, el_r = math.radians(caz + az_off), math.radians(cel)
+            cloc = center + Vector((
+                radius * cdm * math.cos(el_r) * math.sin(az_r),
+                -radius * cdm * math.cos(el_r) * math.cos(az_r),
+                radius * cdm * math.sin(el_r),
+            ))
+            cloc.z = max(cloc.z, min_light_z)
+            card = _create_neg_fill_card(cname, col, radius * cw_m, radius * ch_m, cloc, center, nf_mat, visible_transmission=True)
+            rig_objects.append(card.name)
+            created_objs.append(card.name)
+            neg_fill_objects.append(card.name)
+
+    if rig == "neutral_commercial":
+        # v2.1.0 NEW #1 Default Commercial Hero Rig: 5500K neutral decoupled diffuse + glossy silks + 2 matte-black neg-fill flags!
+        nc_key = _create_commercial_area_light(
+            "Calib_NC_DiffKey", col, center, radius,
+            az_deg=-44.0 + az_off, el_deg=36.0, dist_mult=3.8,
+            size_x=radius * 2.2, size_y=radius * 1.5,
+            color_rgb=(1.0, 0.99, 0.975), irradiance_gain=3.2, spread_deg=60.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
+        )
+        nc_fill = _create_commercial_area_light(
+            "Calib_NC_DiffFill", col, center, radius,
+            az_deg=68.0 + az_off, el_deg=26.0, dist_mult=3.8,
+            size_x=radius * 2.6, size_y=radius * 1.9,
+            color_rgb=(0.96, 0.98, 1.0), irradiance_gain=0.45, spread_deg=76.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
+        )
+        nc_keysilk = _create_commercial_area_light(
+            "Calib_NC_KeySilk", col, center, radius,
+            az_deg=-42.0 + az_off, el_deg=38.0, dist_mult=3.6,
+            size_x=radius * 2.2, size_y=radius * 1.35,
+            color_rgb=(1.0, 0.99, 0.975), irradiance_gain=2.5, spread_deg=54.0,
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        nc_rimsilk = _create_commercial_area_light(
+            "Calib_NC_RimSilk", col, center, radius,
+            az_deg=132.0 + az_off, el_deg=26.0, dist_mult=3.5,
+            size_x=radius * 0.72, size_y=radius * 2.6,
+            color_rgb=(0.97, 0.985, 1.0), irradiance_gain=2.8, spread_deg=48.0,
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        nc_topsilk = _create_commercial_area_light(
+            "Calib_NC_TopSilk", col, center, radius,
+            az_deg=174.0 + az_off, el_deg=76.0, dist_mult=3.6,
+            size_x=radius * 2.4, size_y=radius * 0.42,
+            color_rgb=(1.0, 1.0, 1.0), irradiance_gain=1.3, spread_deg=50.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        nc_lights = [nc_key, nc_fill, nc_keysilk, nc_rimsilk, nc_topsilk]
+        nc_names = [lo.name for lo in nc_lights]
+        commercial_lights.extend(nc_names)
+        rig_objects.extend(nc_names)
+        created_objs.extend(nc_names)
+        floor_exclude_lights.extend([nc_keysilk, nc_rimsilk, nc_topsilk])
+        _spawn_neg_flags([
+            ("Calib_NC_NegFill_Left", -110.0, 16.0, 3.0, 1.9, 2.1),
+            ("Calib_NC_NegFill_Right", 64.0, 14.0, 3.0, 1.9, 2.1),
+        ], albedo=0.005)
+
+    elif rig == "wabi_mineral":
+        # v2.1.0 NEW Moody Craft / Ceramic / Wood Natural-Light Rig: textured mineral plaster floor + rear wall + side window (>=4:1) + black neg-fill!
+        wb_key = _create_commercial_area_light(
+            "Calib_Wabi_SideWindow", col, center, radius,
+            az_deg=-58.0 + az_off, el_deg=28.0, dist_mult=3.8,
+            size_x=radius * 2.3, size_y=radius * 1.9,
+            color_rgb=(1.0, 0.96, 0.90), irradiance_gain=3.6, spread_deg=54.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=True, visible_transmission=True,
+        )
+        wb_fill = _create_commercial_area_light(
+            "Calib_Wabi_ShadowFill", col, center, radius,
+            az_deg=74.0 + az_off, el_deg=24.0, dist_mult=3.8,
+            size_x=radius * 2.8, size_y=radius * 2.0,
+            color_rgb=(0.90, 0.94, 1.0), irradiance_gain=0.44, spread_deg=76.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
+        )
+        commercial_lights.extend([wb_key.name, wb_fill.name])
+        rig_objects.extend([wb_key.name, wb_fill.name])
+        created_objs.extend([wb_key.name, wb_fill.name])
+
+        # Off-hero textured dark lime-plaster rear wall catching soft directional window falloff
+        wall_mat = _build_textured_surface_material(
+            "M_Calib_Wabi_BackdropWall",
+            "mineral_plaster",
+            (0.115, 0.109, 0.101),
+            0.72,
+            0.09,
+            radius=radius,
+            radial_fade=False,
+        )
+        wall_az = math.radians(180.0 + az_off)
+        wall_dist = radius * 3.4
+        wall_mesh = _create_plane_mesh("Calib_Wabi_BackdropWall_Mesh", radius * 14.0, radius * 9.0)
+        wall_obj = bpy.data.objects.new("Calib_Wabi_BackdropWall", wall_mesh)
+        wall_obj.location = Vector((
+            center.x + wall_dist * math.sin(wall_az),
+            center.y - wall_dist * math.cos(wall_az),
+            float(bmin.z) + radius * 3.8,
+        ))
+        wall_aim = Vector((center.x, center.y, wall_obj.location.z))
+        wall_obj.rotation_euler = (wall_aim - wall_obj.location).to_track_quat("-Z", "Y").to_euler()
+        wall_obj.data.materials.append(wall_mat)
+        wall_obj.visible_camera = True
+        wall_obj.visible_shadow = False
+        wall_obj.visible_diffuse = True
+        wall_obj.visible_glossy = True
+        col.objects.link(wall_obj)
+        rig_objects.append(wall_obj.name)
+        created_objs.append(wall_obj.name)
+
+        _spawn_neg_flags([
+            ("Calib_Wabi_NegFill_Right", 66.0, 14.0, 3.0, 1.9, 2.1),
+            ("Calib_Wabi_NegFill_Left", -116.0, 16.0, 3.1, 1.8, 2.0),
+        ], albedo=0.005)
+
+    elif rig == "cold_warm_contour":
+        # v2.1.0 Fixed Cold-Warm Contour Rig: ALL 9 contour/rim strips are strictly glossy-ONLY (`visible_diffuse=False`)
+        # so warm/cool edge highlights NEVER tint matte-black cameras/tires brownish-amber!
+        cwc_key = _create_commercial_area_light(
+            "Calib_CWC_Key", col, center, radius,
+            az_deg=-38.0 + az_off, el_deg=36.0, dist_mult=3.8,
+            size_x=radius * 1.9, size_y=radius * 1.2,
+            color_rgb=(1.0, 0.978, 0.94), irradiance_gain=2.2, spread_deg=60.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_falloff = _create_commercial_area_light(
+            "Calib_CWC_Falloff", col, center, radius,
+            az_deg=52.0 + az_off, el_deg=22.0, dist_mult=3.8,
+            size_x=radius * 2.2, size_y=radius * 1.4,
+            color_rgb=(0.94, 0.96, 1.0), irradiance_gain=0.28, spread_deg=76.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
+        )
+        cwc_crown = _create_commercial_area_light(
+            "Calib_CWC_CrownStrip", col, center, radius,
+            az_deg=176.0 + az_off, el_deg=78.0, dist_mult=3.5,
+            size_x=radius * 2.1, size_y=radius * 0.22,
+            color_rgb=(0.76, 0.88, 1.0), irradiance_gain=2.7, spread_deg=48.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_back = _create_commercial_area_light(
+            "Calib_CWC_BackEdge", col, center, radius,
+            az_deg=152.0 + az_off, el_deg=24.0, dist_mult=3.4,
+            size_x=radius * 2.8, size_y=radius * 0.14,
+            color_rgb=(0.73, 0.85, 1.0), irradiance_gain=3.7, spread_deg=44.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_brass = _create_commercial_area_light(
+            "Calib_CWC_WarmBrassRim", col, center, radius,
+            az_deg=96.0 + az_off, el_deg=20.0, dist_mult=3.3,
+            size_x=radius * 1.65, size_y=radius * 0.14,
+            color_rgb=(1.0, 0.62, 0.30), irradiance_gain=3.6, spread_deg=44.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_motor = _create_commercial_area_light(
+            "Calib_CWC_MotorSide", col, center, radius,
+            az_deg=-92.0 + az_off, el_deg=18.0, dist_mult=3.3,
+            size_x=radius * 0.18, size_y=radius * 2.1,
+            color_rgb=(0.80, 0.90, 1.0), irradiance_gain=3.0, spread_deg=44.0,
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_portrait = _create_commercial_area_light(
+            "Calib_CWC_PortraitStrip", col, center, radius,
+            az_deg=-64.0 + az_off, el_deg=26.0, dist_mult=3.5,
+            size_x=radius * 0.20, size_y=radius * 2.0,
+            color_rgb=(0.82, 0.91, 1.0), irradiance_gain=2.0, spread_deg=46.0,
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_bezel = _create_commercial_area_light(
+            "Calib_CWC_BezelRim", col, center, radius,
+            az_deg=24.0 + az_off, el_deg=56.0, dist_mult=3.4,
+            size_x=radius * 1.5, size_y=radius * 0.12,
+            color_rgb=(0.84, 0.93, 1.0), irradiance_gain=1.6, spread_deg=42.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_bottom = _create_commercial_area_light(
+            "Calib_CWC_BottomGlint", col, center, radius,
+            az_deg=-18.0 + az_off, el_deg=8.0, dist_mult=3.2,
+            size_x=radius * 1.4, size_y=radius * 0.14,
+            color_rgb=(0.80, 0.89, 1.0), irradiance_gain=1.0, spread_deg=46.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_warm_kick = _create_commercial_area_light(
+            "Calib_CWC_WarmKicker", col, center, radius,
+            az_deg=124.0 + az_off, el_deg=40.0, dist_mult=3.6,
+            size_x=radius * 0.22, size_y=radius * 1.7,
+            color_rgb=(1.0, 0.72, 0.44), irradiance_gain=2.0, spread_deg=46.0,
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_glass = _create_commercial_area_light(
+            "Calib_CWC_GlassCatch", col, center, radius,
+            az_deg=-20.0 + az_off, el_deg=30.0, dist_mult=3.4,
+            size_x=radius * 0.12, size_y=radius * 0.12,
+            color_rgb=(0.94, 0.97, 1.0), irradiance_gain=1.2, spread_deg=36.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        cwc_all = [
+            cwc_key, cwc_falloff, cwc_crown, cwc_back, cwc_brass, cwc_motor,
+            cwc_portrait, cwc_bezel, cwc_bottom, cwc_warm_kick, cwc_glass,
+        ]
+        cwc_names = [lo.name for lo in cwc_all]
+        commercial_lights.extend(cwc_names)
+        rig_objects.extend(cwc_names)
+        created_objs.extend(cwc_names)
+        floor_exclude_lights.extend([
+            cwc_crown, cwc_back, cwc_brass, cwc_motor, cwc_portrait,
+            cwc_bezel, cwc_bottom, cwc_warm_kick, cwc_glass,
+        ])
+        _spawn_neg_flags([
+            ("Calib_CWC_NegFill_Right", 66.0, 14.0, 3.0, 1.9, 2.1),
+            ("Calib_CWC_NegFill_Left", -114.0, 16.0, 3.1, 1.8, 2.0),
+        ], albedo=0.005)
+
+    elif rig == "metal_darkroom":
         strip_scale = 0.65 if caustics_active else 1.0
         key_v = _create_commercial_area_light(
             "Calib_Darkroom_KeyVGrad", col, center, radius,
-            az_deg=-46.0, el_deg=36.0, dist_mult=3.6,
+            az_deg=-46.0 + az_off, el_deg=36.0, dist_mult=3.6,
             size_x=radius * 2.2, size_y=radius * 1.35,
             color_rgb=(1.0, 0.985, 0.96), irradiance_gain=3.8 * strip_scale, spread_deg=56.0,
-            gradient_profile="v_gradient",
+            gradient_profile="v_gradient", min_z=min_light_z,
         )
         rim_v = _create_commercial_area_light(
             "Calib_Darkroom_RimVGrad", col, center, radius,
-            az_deg=128.0, el_deg=24.0, dist_mult=3.5,
+            az_deg=128.0 + az_off, el_deg=24.0, dist_mult=3.5,
             size_x=radius * 0.78, size_y=radius * 2.85,
             color_rgb=(0.95, 0.975, 1.0), irradiance_gain=4.2 * strip_scale, spread_deg=48.0,
-            gradient_profile="v_gradient",
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         top_v = _create_commercial_area_light(
             "Calib_Darkroom_TopHairline", col, center, radius,
-            az_deg=175.0, el_deg=76.0, dist_mult=3.6,
+            az_deg=175.0 + az_off, el_deg=76.0, dist_mult=3.6,
             size_x=radius * 2.4, size_y=radius * 0.44,
             color_rgb=(1.0, 1.0, 1.0), irradiance_gain=1.35 * strip_scale, spread_deg=52.0,
-            gradient_profile="v_gradient",
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         commercial_lights.extend([key_v.name, rim_v.name, top_v.name])
         rig_objects.extend([key_v.name, rim_v.name, top_v.name])
         created_objs.extend([key_v.name, rim_v.name, top_v.name])
+        floor_exclude_lights.extend([rim_v, top_v])
 
         if caustics_active:
             ck_a = _create_pinpoint_sparkle_light(
                 "Calib_Darkroom_CausticKey_A", col, center, radius,
-                az_deg=-52.0, el_deg=46.0, dist_mult=4.2,
+                az_deg=-52.0 + az_off, el_deg=46.0, dist_mult=4.2,
                 size_m=max(0.032, min(0.055, radius * 0.55)),
                 color_rgb=(1.0, 0.99, 0.96), irradiance_gain=9.5, spread_deg=28.0,
+                min_z=min_light_z,
             )
             ck_b = _create_pinpoint_sparkle_light(
                 "Calib_Darkroom_CausticKey_B", col, center, radius,
-                az_deg=122.0, el_deg=52.0, dist_mult=4.0,
+                az_deg=122.0 + az_off, el_deg=52.0, dist_mult=4.0,
                 size_m=max(0.040, min(0.060, radius * 0.72)),
                 color_rgb=(0.96, 0.985, 1.0), irradiance_gain=8.0, spread_deg=32.0,
+                min_z=min_light_z,
             )
             commercial_lights.extend([ck_a.name, ck_b.name])
             rig_objects.extend([ck_a.name, ck_b.name])
             created_objs.extend([ck_a.name, ck_b.name])
 
-        neg_mat = _ensure_neg_fill_material()
-        dark_cards = [
+        _spawn_neg_flags([
             ("Calib_Darkroom_NegFill_Right", 64.0, 14.0, 3.0, 1.9, 2.2),
             ("Calib_Darkroom_NegFill_Left", -112.0, 16.0, 3.1, 1.8, 2.0),
             ("Calib_Darkroom_NegFill_FrontLow", 18.0, 6.0, 2.8, 1.6, 1.3),
-        ]
-        for cname, caz, cel, cdm, cw_m, ch_m in dark_cards:
-            az_r, el_r = math.radians(caz), math.radians(cel)
-            cloc = center + Vector((
-                radius * cdm * math.cos(el_r) * math.sin(az_r),
-                -radius * cdm * math.cos(el_r) * math.cos(az_r),
-                radius * cdm * math.sin(el_r),
-            ))
-            card = _create_neg_fill_card(cname, col, radius * cw_m, radius * ch_m, cloc, center, neg_mat, visible_transmission=True)
-            rig_objects.append(card.name)
-            created_objs.append(card.name)
+        ], albedo=0.005)
 
     elif rig == "jewelry_caustics":
-        # Skill v1.3: 2 compact high-intensity pinpoint jewelry sparkle keys (0.03-0.06 m, 28-32 deg spread)
-        # aimed through the diamond crown onto the semi-matte dark table (Roughness 0.42) + soft V-grad fill + extinction cards!
         sp_a = _create_pinpoint_sparkle_light(
             "Calib_Jewelry_SparkleKey_A", col, center, radius,
-            az_deg=-52.0, el_deg=46.0, dist_mult=4.2,
+            az_deg=-52.0 + az_off, el_deg=46.0, dist_mult=4.2,
             size_m=max(0.032, min(0.055, radius * 0.55)),
             color_rgb=(1.0, 0.99, 0.96), irradiance_gain=10.5, spread_deg=28.0,
+            min_z=min_light_z,
         )
         sp_b = _create_pinpoint_sparkle_light(
             "Calib_Jewelry_SparkleKey_B", col, center, radius,
-            az_deg=122.0, el_deg=52.0, dist_mult=4.0,
+            az_deg=122.0 + az_off, el_deg=52.0, dist_mult=4.0,
             size_m=max(0.040, min(0.060, radius * 0.72)),
             color_rgb=(0.96, 0.985, 1.0), irradiance_gain=8.8, spread_deg=32.0,
+            min_z=min_light_z,
         )
         soft_fill = _create_commercial_area_light(
             "Calib_Jewelry_SoftFillVGrad", col, center, radius,
-            az_deg=-24.0, el_deg=28.0, dist_mult=3.8,
+            az_deg=-24.0 + az_off, el_deg=28.0, dist_mult=3.8,
             size_x=radius * 1.8, size_y=radius * 1.1,
             color_rgb=(1.0, 0.99, 0.97), irradiance_gain=1.6, spread_deg=54.0,
-            gradient_profile="v_gradient",
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=True, visible_transmission=True,
         )
         commercial_lights.extend([sp_a.name, sp_b.name, soft_fill.name])
         rig_objects.extend([sp_a.name, sp_b.name, soft_fill.name])
         created_objs.extend([sp_a.name, sp_b.name, soft_fill.name])
-
-        neg_mat = _ensure_neg_fill_material()
-        j_cards = [
+        floor_exclude_lights.append(soft_fill)
+        _spawn_neg_flags([
             ("Calib_Jewelry_NegFill_Right", 68.0, 16.0, 3.0, 1.8, 2.0),
             ("Calib_Jewelry_NegFill_Left", -114.0, 18.0, 3.1, 1.7, 1.9),
-        ]
-        for cname, caz, cel, cdm, cw_m, ch_m in j_cards:
-            az_r, el_r = math.radians(caz), math.radians(cel)
-            cloc = center + Vector((
-                radius * cdm * math.cos(el_r) * math.sin(az_r),
-                -radius * cdm * math.cos(el_r) * math.cos(az_r),
-                radius * cdm * math.sin(el_r),
-            ))
-            card = _create_neg_fill_card(cname, col, radius * cw_m, radius * ch_m, cloc, center, neg_mat, visible_transmission=True)
-            rig_objects.append(card.name)
-            created_objs.append(card.name)
+        ], albedo=0.005)
 
     elif rig == "textile_raking":
-        # Skill v1.3: Lifted 34 deg directional raking key (32-36 deg) + opposing 1:5 cool-neutral fill
-        # + soft back sheen kicker + 45 deg high-elevation grazing micro-rim accent illuminating ceramic neck collars & bolsters!
+        # v2.1.0 Fixed Textile Raking: true >=4.4:1 Key:Fill ratio + decoupled diffuse fill + glossy-only rims + 2 black neg-fill flags!
         rake_key = _create_commercial_area_light(
             "Calib_Textile_RakingKey", col, center, radius,
-            az_deg=-54.0, el_deg=34.0, dist_mult=3.8,
+            az_deg=-54.0 + az_off, el_deg=34.0, dist_mult=3.8,
             size_x=radius * 2.0, size_y=radius * 1.4,
-            color_rgb=(1.0, 0.985, 0.96), irradiance_gain=3.5, spread_deg=60.0,
-            gradient_profile="softbox_scrim",
+            color_rgb=(1.0, 0.985, 0.96), irradiance_gain=3.6, spread_deg=58.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=True, visible_transmission=True,
         )
         cool_fill = _create_commercial_area_light(
             "Calib_Textile_CoolFill", col, center, radius,
-            az_deg=72.0, el_deg=24.0, dist_mult=4.2,
+            az_deg=72.0 + az_off, el_deg=24.0, dist_mult=3.8,
             size_x=radius * 2.6, size_y=radius * 2.0,
-            color_rgb=(0.93, 0.965, 1.0), irradiance_gain=0.70, spread_deg=95.0,
-            gradient_profile="softbox_scrim",
+            color_rgb=(0.93, 0.965, 1.0), irradiance_gain=0.48, spread_deg=76.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
         )
         sheen_kick = _create_commercial_area_light(
             "Calib_Textile_BackSheen", col, center, radius,
-            az_deg=148.0, el_deg=30.0, dist_mult=4.0,
+            az_deg=148.0 + az_off, el_deg=30.0, dist_mult=4.0,
             size_x=radius * 1.8, size_y=radius * 1.2,
-            color_rgb=(0.98, 0.99, 1.0), irradiance_gain=1.15, spread_deg=62.0,
-            gradient_profile="softbox_scrim",
+            color_rgb=(0.98, 0.99, 1.0), irradiance_gain=0.80, spread_deg=58.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         high_rim = _create_commercial_area_light(
             "Calib_Textile_HighMicroRim", col, center, radius,
-            az_deg=-152.0, el_deg=45.0, dist_mult=3.8,
+            az_deg=-152.0 + az_off, el_deg=45.0, dist_mult=3.8,
             size_x=radius * 1.4, size_y=radius * 0.65,
-            color_rgb=(1.0, 0.99, 0.975), irradiance_gain=1.65, spread_deg=48.0,
-            gradient_profile="soft_edge_strip",
+            color_rgb=(1.0, 0.99, 0.975), irradiance_gain=1.05, spread_deg=48.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         commercial_lights.extend([rake_key.name, cool_fill.name, sheen_kick.name, high_rim.name])
         rig_objects.extend([rake_key.name, cool_fill.name, sheen_kick.name, high_rim.name])
         created_objs.extend([rake_key.name, cool_fill.name, sheen_kick.name, high_rim.name])
+        floor_exclude_lights.extend([sheen_kick, high_rim])
+        _spawn_neg_flags([
+            ("Calib_Textile_NegFill_Right", 66.0, 16.0, 3.0, 1.9, 2.0),
+            ("Calib_Textile_NegFill_Left", -114.0, 16.0, 3.1, 1.8, 2.0),
+        ], albedo=0.006)
 
     elif rig == "beverage_backlit":
-        # 1. Narrow backlit translucent diffuser scrim strictly BEHIND bottles (glowing internal liquids!)
-        scrim = _create_beverage_backlit_scrim(col, center, bmin, bmax, radius)
+        # v2.1.0 Fixed Beverage Backlit: cohesive warm-amber default (`mood="warm"`) vs optional `mood="cool"`, blur_glossy=0.25!
+        scrim = _create_beverage_backlit_scrim(col, center, bmin, bmax, radius, front_az_deg=az_off, mood=bev_mood)
         rig_objects.append(scrim.name)
         created_objs.append(scrim.name)
 
-        # 2. Two tall razor-thin vertical edge rim strips (width:height = 1:9) flanking left & right edges!
+        rim_rgb = (0.95, 0.98, 1.0) if bev_mood == "cool" else (1.0, 0.91, 0.78)
         rim_l = _create_commercial_area_light(
             "Calib_Beverage_RimLeft", col, center, radius,
-            az_deg=-86.0, el_deg=10.0, dist_mult=3.2,
+            az_deg=-86.0 + az_off, el_deg=10.0, dist_mult=3.2,
             size_x=radius * 0.24, size_y=radius * 2.16,
-            color_rgb=(0.98, 0.99, 1.0), irradiance_gain=3.8, spread_deg=44.0,
-            gradient_profile="soft_edge_strip",
+            color_rgb=rim_rgb, irradiance_gain=3.8, spread_deg=44.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         rim_r = _create_commercial_area_light(
             "Calib_Beverage_RimRight", col, center, radius,
-            az_deg=86.0, el_deg=10.0, dist_mult=3.2,
+            az_deg=86.0 + az_off, el_deg=10.0, dist_mult=3.2,
             size_x=radius * 0.24, size_y=radius * 2.16,
-            color_rgb=(0.98, 0.99, 1.0), irradiance_gain=3.8, spread_deg=44.0,
-            gradient_profile="soft_edge_strip",
+            color_rgb=rim_rgb, irradiance_gain=3.8, spread_deg=44.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
-        # 3. Gentle elevated directional key to keep cotton labels & 24K gold foil crisp without blowing out glass belly
         lbl_key = _create_commercial_area_light(
             "Calib_Beverage_LabelKey", col, center, radius,
-            az_deg=-34.0, el_deg=48.0, dist_mult=3.8,
+            az_deg=-34.0 + az_off, el_deg=48.0, dist_mult=3.8,
             size_x=radius * 1.15, size_y=radius * 0.80,
-            color_rgb=(1.0, 0.975, 0.935), irradiance_gain=1.35, spread_deg=54.0,
-            gradient_profile="softbox_scrim",
+            color_rgb=(1.0, 0.96, 0.90) if bev_mood == "warm" else (0.98, 0.99, 1.0),
+            irradiance_gain=1.45, spread_deg=54.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
         )
-        commercial_lights.extend([rim_l.name, rim_r.name, lbl_key.name])
-        rig_objects.extend([rim_l.name, rim_r.name, lbl_key.name])
-        created_objs.extend([rim_l.name, rim_r.name, lbl_key.name])
+        lbl_fill = _create_commercial_area_light(
+            "Calib_Beverage_LabelFill", col, center, radius,
+            az_deg=-14.0 + az_off, el_deg=18.0, dist_mult=3.4,
+            size_x=radius * 1.45, size_y=radius * 1.10,
+            color_rgb=(1.0, 0.97, 0.92) if bev_mood == "warm" else (0.98, 0.99, 1.0),
+            irradiance_gain=1.25, spread_deg=68.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=False,
+        )
+        commercial_lights.extend([rim_l.name, rim_r.name, lbl_key.name, lbl_fill.name])
+        rig_objects.extend([rim_l.name, rim_r.name, lbl_key.name, lbl_fill.name])
+        created_objs.extend([rim_l.name, rim_r.name, lbl_key.name, lbl_fill.name])
+        floor_exclude_lights.extend([rim_l, rim_r, lbl_fill])
 
-        # 4. Front-center camera-invisible matte-black negative-fill card keeping front glass crystal-clear!
-        neg_mat = _ensure_neg_fill_material()
+        # Subtle warm studio backdrop halo behind bottle in warm mode (camera-only soft vignette)
+        if bev_mood == "warm":
+            halo_mat = ensure_material("M_Calib_Beverage_WarmHalo", clear=True)
+            hnt = halo_mat.node_tree
+            htc = add_node(hnt, "ShaderNodeTexCoord", (-720, 0), "Halo_Coord")
+            hsub = add_node(hnt, "ShaderNodeVectorMath", (-520, 0), "Halo_Center")
+            hsub.operation = "SUBTRACT"
+            sock_by_id(hsub.inputs, "Vector_001").default_value = (0.5, 0.48, 0.0)
+            hnt.links.new(sock_by_id(htc.outputs, "Generated"), sock_by_id(hsub.inputs, "Vector"))
+            hlen = add_node(hnt, "ShaderNodeVectorMath", (-320, 0), "Halo_Radius")
+            hlen.operation = "LENGTH"
+            hnt.links.new(sock_by_id(hsub.outputs, "Vector"), sock_by_id(hlen.inputs, "Vector"))
+            hmap = add_node(hnt, "ShaderNodeMapRange", (-120, 0), "Halo_Falloff")
+            hmap.interpolation_type = "SMOOTHERSTEP"
+            hmap.clamp = True
+            sock_by_id(hmap.inputs, "From Min").default_value = 0.0
+            sock_by_id(hmap.inputs, "From Max").default_value = 0.48
+            sock_by_id(hmap.inputs, "To Min").default_value = 0.14
+            sock_by_id(hmap.inputs, "To Max").default_value = 0.0
+            hnt.links.new(sock_by_id(hlen.outputs, "Value"), sock_by_id(hmap.inputs, "Value"))
+            hem = add_node(hnt, "ShaderNodeEmission", (120, 80), "Halo_Emission")
+            sock_by_id(hem.inputs, "Color").default_value = (1.0, 0.62, 0.24, 1.0)
+            hnt.links.new(sock_by_id(hmap.outputs, "Result"), sock_by_id(hem.inputs, "Strength"))
+            htr = add_node(hnt, "ShaderNodeBsdfTransparent", (120, -100), "Halo_Transp")
+            hadd = add_node(hnt, "ShaderNodeAddShader", (340, 0), "Halo_Add")
+            hnt.links.new(sock_by_id(htr.outputs, "BSDF"), sock_by_id(hadd.inputs, "Shader"))
+            hnt.links.new(sock_by_id(hem.outputs, "Emission"), sock_by_id(hadd.inputs, "Shader_001"))
+            hout = add_node(hnt, "ShaderNodeOutputMaterial", (540, 0), "Output")
+            hnt.links.new(sock_by_id(hadd.outputs, "Shader"), sock_by_id(hout.inputs, "Surface"))
+
+            h_mesh = _create_plane_mesh("Calib_Beverage_WarmHalo_Mesh", radius * 7.5, radius * 5.5)
+            h_obj = bpy.data.objects.new("Calib_Beverage_WarmHalo", h_mesh)
+            back_az = math.radians(180.0 + az_off)
+            h_dist = radius * 3.8
+            h_obj.location = Vector((
+                center.x + h_dist * math.sin(back_az),
+                center.y - h_dist * math.cos(back_az),
+                center.z + radius * 0.25,
+            ))
+            h_obj.rotation_euler = (center - h_obj.location).to_track_quat("-Z", "Y").to_euler()
+            h_obj.data.materials.append(halo_mat)
+            h_obj.visible_camera = True
+            h_obj.visible_diffuse = False
+            h_obj.visible_glossy = False
+            h_obj.visible_transmission = False
+            h_obj.visible_shadow = False
+            col.objects.link(h_obj)
+            rig_objects.append(h_obj.name)
+            created_objs.append(h_obj.name)
+
+        neg_mat = _ensure_neg_fill_material(albedo=0.005)
         hero_w = max(float(bmax.x - bmin.x), radius * 0.7)
         hero_h = max(float(bmax.z - bmin.z), radius * 0.9)
-        front_loc = Vector((center.x, bmin.y - max(0.12, radius * 2.1), center.z + radius * 0.06))
+        front_az_r = math.radians(az_off)
+        front_dist = max(0.12, (center.y - bmin.y) + radius * 2.1)
+        front_loc = Vector((
+            center.x + front_dist * math.sin(front_az_r),
+            center.y - front_dist * math.cos(front_az_r),
+            max(min_light_z, center.z + radius * 0.06),
+        ))
         front_flag = _create_neg_fill_card(
             "Calib_Beverage_FrontDarkFlag", col,
             hero_w * 1.45, hero_h * 1.55,
@@ -1220,65 +1969,350 @@ def activate_calib_studio(
         )
         rig_objects.append(front_flag.name)
         created_objs.append(front_flag.name)
+        neg_fill_objects.append(front_flag.name)
 
-    elif add_commercial_key_rim:
+    elif rig == "editorial_bright":
+        # v2.1.0 Rebuilt Editorial Bright: directional window key (>=4.0:1), restrained 0.20x HDRI,
+        # subtle glossy-only silks, and 2 MANDATORY matte-black negative-fill flags for crisp metallic dark bands!
+        ed_key = _create_commercial_area_light(
+            "Calib_Editorial_WindowKey", col, center, radius,
+            az_deg=-48.0 + az_off, el_deg=36.0, dist_mult=3.8,
+            size_x=radius * 2.4, size_y=radius * 2.0,
+            color_rgb=(1.0, 0.97, 0.92), irradiance_gain=3.4, spread_deg=58.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=True, visible_transmission=True,
+        )
+        ed_fill = _create_commercial_area_light(
+            "Calib_Editorial_SkyFill", col, center, radius,
+            az_deg=72.0 + az_off, el_deg=28.0, dist_mult=3.8,
+            size_x=radius * 2.8, size_y=radius * 2.2,
+            color_rgb=(0.91, 0.955, 1.0), irradiance_gain=0.46, spread_deg=76.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
+        )
+        ed_top = _create_commercial_area_light(
+            "Calib_Editorial_OverheadSilk", col, center, radius,
+            az_deg=175.0 + az_off, el_deg=78.0, dist_mult=3.8,
+            size_x=radius * 2.6, size_y=radius * 1.4,
+            color_rgb=(1.0, 0.99, 0.97), irradiance_gain=0.75, spread_deg=64.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        ed_kick = _create_commercial_area_light(
+            "Calib_Editorial_BackSilk", col, center, radius,
+            az_deg=148.0 + az_off, el_deg=32.0, dist_mult=3.8,
+            size_x=radius * 2.0, size_y=radius * 1.2,
+            color_rgb=(1.0, 0.98, 0.94), irradiance_gain=1.10, spread_deg=56.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
+        )
+        commercial_lights.extend([ed_key.name, ed_fill.name, ed_top.name, ed_kick.name])
+        rig_objects.extend([ed_key.name, ed_fill.name, ed_top.name, ed_kick.name])
+        created_objs.extend([ed_key.name, ed_fill.name, ed_top.name, ed_kick.name])
+        floor_exclude_lights.extend([ed_top, ed_kick])
+        _spawn_neg_flags([
+            ("Calib_Editorial_NegFill_Right", 62.0, 14.0, 3.0, 1.9, 2.1),
+            ("Calib_Editorial_NegFill_Left", -112.0, 16.0, 3.1, 1.8, 2.0),
+        ], albedo=0.006)
+
+    elif rig == "arch_interior":
+        # v2.1.0 Architectural Interior: soft sunlit photographic rear room behind camera
+        # (textured off-white plaster, tall sunlit sheer-curtain window, soft warm-taupe pilaster, warm wood floor)
+        # placed ~2.3x room depth back so mirrors reflect authentic defocused room atmosphere — ZERO Mondrian boxes!
+        dx = max(0.5, float(bmax.x - bmin.x))
+        dy = max(0.5, float(bmax.y - bmin.y))
+        dz = max(0.5, float(bmax.z - bmin.z))
+
+        win_key = _create_commercial_area_light(
+            "Calib_ArchInt_WindowKey", col, center, radius,
+            az_deg=72.0 + az_off, el_deg=28.0, dist_mult=1.8,
+            size_x=radius * 1.45, size_y=radius * 1.15,
+            color_rgb=(1.0, 0.96, 0.90), irradiance_gain=3.2, spread_deg=64.0,
+            gradient_profile="softbox_scrim", min_z=float(bmin.z) + dz * 0.35,
+        )
+        sky_fill = _create_commercial_area_light(
+            "Calib_ArchInt_SkyFill", col, center, radius,
+            az_deg=8.0 + az_off, el_deg=36.0, dist_mult=1.8,
+            size_x=radius * 1.8, size_y=radius * 1.3,
+            color_rgb=(0.88, 0.94, 1.0), irradiance_gain=0.48, spread_deg=76.0,
+            gradient_profile="softbox_scrim", min_z=float(bmin.z) + dz * 0.40,
+            visible_diffuse=True, visible_glossy=False, visible_transmission=True,
+        )
+        commercial_lights.extend([win_key.name, sky_fill.name])
+        rig_objects.extend([win_key.name, sky_fill.name])
+        created_objs.extend([win_key.name, sky_fill.name])
+
+        def _make_arch_mat(mname: str, rgb: tuple[float, float, float], rough: float, met: float = 0.0, spec: float = 0.14) -> bpy.types.Material:
+            m = ensure_material(mname, clear=True)
+            mnt = m.node_tree
+            bp = add_node(mnt, "ShaderNodeBsdfPrincipled", (0, 0), f"{mname}_BSDF")
+            sock_by_id(bp.inputs, "Base Color").default_value = (rgb[0], rgb[1], rgb[2], 1.0)
+            sock_by_id(bp.inputs, "Metallic").default_value = float(met)
+            sock_by_id(bp.inputs, "Roughness").default_value = float(rough)
+            sock_by_id(bp.inputs, "Specular IOR Level").default_value = float(spec)
+            mo = add_node(mnt, "ShaderNodeOutputMaterial", (280, 0), "Output")
+            mnt.links.new(sock_by_id(bp.outputs, "BSDF"), sock_by_id(mo.inputs, "Surface"))
+            return m
+
+        def _make_sheer_curtain_mat() -> bpy.types.Material:
+            """Soft warm sunlit sheer-curtain window shader (vertical linen folds + sky-to-floor daylight gradient)."""
+            m = ensure_material("M_Calib_ArchInt_SheerCurtain", clear=True)
+            mnt = m.node_tree
+            tc = add_node(mnt, "ShaderNodeTexCoord", (-960, 40), "Sheer_Coord")
+            sep = add_node(mnt, "ShaderNodeSeparateXYZ", (-760, 40), "Sheer_XYZ")
+            mnt.links.new(sock_by_id(tc.outputs, "Generated"), sock_by_id(sep.inputs, "Vector"))
+
+            # Soft vertical sheer drapery folds across X (approx 7 gentle curtain waves)
+            xw = add_node(mnt, "ShaderNodeMath", (-560, 200), "Fold_Freq")
+            xw.operation = "MULTIPLY"
+            sock_by_id(xw.inputs, "Value_001").default_value = 7.0 * 2.0 * math.pi
+            mnt.links.new(sock_by_id(sep.outputs, "X"), sock_by_id(xw.inputs, "Value"))
+            xsin = add_node(mnt, "ShaderNodeMath", (-380, 200), "Fold_Wave")
+            xsin.operation = "SINE"
+            mnt.links.new(sock_by_id(xw.outputs, "Value"), sock_by_id(xsin.inputs, "Value"))
+            fold_t = add_node(mnt, "ShaderNodeMapRange", (-180, 200), "Fold_01")
+            fold_t.clamp = True
+            sock_by_id(fold_t.inputs, "From Min").default_value = -1.0
+            sock_by_id(fold_t.inputs, "From Max").default_value = 1.0
+            sock_by_id(fold_t.inputs, "To Min").default_value = 0.0
+            sock_by_id(fold_t.inputs, "To Max").default_value = 1.0
+            mnt.links.new(sock_by_id(xsin.outputs, "Value"), sock_by_id(fold_t.inputs, "Value"))
+
+            # Gentle top-down daylight luminance falloff (brighter upper sky -> softer lower floor bounce)
+            ygrad = add_node(mnt, "ShaderNodeMapRange", (-420, -40), "Daylight_VGrad")
+            ygrad.interpolation_type = "SMOOTHERSTEP"
+            ygrad.clamp = True
+            sock_by_id(ygrad.inputs, "From Min").default_value = 0.0
+            sock_by_id(ygrad.inputs, "From Max").default_value = 1.0
+            sock_by_id(ygrad.inputs, "To Min").default_value = 2.35
+            sock_by_id(ygrad.inputs, "To Max").default_value = 3.15
+            mnt.links.new(sock_by_id(sep.outputs, "Y"), sock_by_id(ygrad.inputs, "Value"))
+
+            fold_str = add_node(mnt, "ShaderNodeMapRange", (-180, -40), "Fold_EnergyMod")
+            fold_str.clamp = True
+            sock_by_id(fold_str.inputs, "From Min").default_value = 0.0
+            sock_by_id(fold_str.inputs, "From Max").default_value = 1.0
+            sock_by_id(fold_str.inputs, "To Min").default_value = 0.80
+            sock_by_id(fold_str.inputs, "To Max").default_value = 1.04
+            mnt.links.new(sock_by_id(fold_t.outputs, "Result"), sock_by_id(fold_str.inputs, "Value"))
+
+            # Feathered curtain edges so no harsh hard-cut rectangle appears in mirror reflections
+            ex = add_node(mnt, "ShaderNodeValToRGB", (-420, -240), "Sheer_EdgeX")
+            ex.color_ramp.interpolation = "EASE"
+            ex.color_ramp.elements[0].position = 0.0
+            ex.color_ramp.elements[0].color = (0.35, 0.35, 0.35, 1.0)
+            ex.color_ramp.elements[1].position = 1.0
+            ex.color_ramp.elements[1].color = (0.35, 0.35, 0.35, 1.0)
+            e1 = ex.color_ramp.elements.new(0.08)
+            e1.color = (1.0, 1.0, 1.0, 1.0)
+            e2 = ex.color_ramp.elements.new(0.92)
+            e2.color = (1.0, 1.0, 1.0, 1.0)
+            mnt.links.new(sock_by_id(sep.outputs, "X"), sock_by_id(ex.inputs, "Fac"))
+            ex_bw = add_node(mnt, "ShaderNodeRGBToBW", (-160, -240), "Sheer_EdgeBW")
+            mnt.links.new(sock_by_id(ex.outputs, "Color"), sock_by_id(ex_bw.inputs, "Color"))
+
+            str_a = add_node(mnt, "ShaderNodeMath", (40, -40), "Sheer_StrA")
+            str_a.operation = "MULTIPLY"
+            mnt.links.new(sock_by_id(ygrad.outputs, "Result"), sock_by_id(str_a.inputs, "Value"))
+            mnt.links.new(sock_by_id(fold_str.outputs, "Result"), sock_by_id(str_a.inputs, "Value_001"))
+
+            str_fin = add_node(mnt, "ShaderNodeMath", (200, -40), "Sheer_StrFinal")
+            str_fin.operation = "MULTIPLY"
+            mnt.links.new(sock_by_id(str_a.outputs, "Value"), sock_by_id(str_fin.inputs, "Value"))
+            mnt.links.new(sock_by_id(ex_bw.outputs, "Val"), sock_by_id(str_fin.inputs, "Value_001"))
+
+            col_mix = add_mix(mnt, "RGBA", "MIX", factor=0.5, loc=(120, 180), label="Sheer_WarmIvory")
+            fc, ac, bc, rc = mix_sockets(col_mix)
+            mnt.links.new(sock_by_id(fold_t.outputs, "Result"), fc)
+            ac.default_value = (0.90, 0.86, 0.80, 1.0)
+            bc.default_value = (1.0, 0.968, 0.915, 1.0)
+
+            em = add_node(mnt, "ShaderNodeEmission", (380, 80), "Sheer_Daylight_Em")
+            mnt.links.new(rc, sock_by_id(em.inputs, "Color"))
+            mnt.links.new(sock_by_id(str_fin.outputs, "Value"), sock_by_id(em.inputs, "Strength"))
+
+            mo = add_node(mnt, "ShaderNodeOutputMaterial", (600, 80), "Output")
+            mnt.links.new(sock_by_id(em.outputs, "Emission"), sock_by_id(mo.inputs, "Surface"))
+            return m
+
+        m_plaster = _build_textured_surface_material(
+            "M_Calib_ArchInt_RearPlaster", "warm_limestone", (0.47, 0.445, 0.415), 0.78, 0.10, radius=radius, radial_fade=False,
+        )
+        m_pilaster = _build_textured_surface_material(
+            "M_Calib_ArchInt_SoftPilaster", "warm_limestone", (0.275, 0.255, 0.232), 0.80, 0.09, radius=radius, radial_fade=False,
+        )
+        m_sheer_win = _make_sheer_curtain_mat()
+        m_oak_flr = _make_arch_mat("M_Calib_ArchInt_RearFloor", (0.28, 0.21, 0.14), 0.45, spec=0.22)
+        m_ceil = _make_arch_mat("M_Calib_ArchInt_BounceCeil", (0.66, 0.64, 0.60), 0.84, spec=0.09)
+
+        def _spawn_arch_plane(pname: str, pw: float, ph: float, loc: Vector, aim: Vector, mat: bpy.types.Material) -> None:
+            pm = _create_plane_mesh(f"{pname}_Mesh", max(0.02, pw), max(0.02, ph))
+            po = bpy.data.objects.new(pname, pm)
+            po.location = loc
+            po.rotation_euler = (aim - loc).to_track_quat("-Z", "Y").to_euler()
+            po.data.materials.append(mat)
+            po.visible_camera = False
+            po.visible_shadow = False
+            po.visible_diffuse = True
+            po.visible_glossy = True
+            po.visible_transmission = True
+            col.objects.link(po)
+            rig_objects.append(po.name)
+            created_objs.append(po.name)
+
+        az_r = math.radians(az_off)
+        front_vec = Vector((math.sin(az_r), -math.cos(az_r), 0.0))
+        right_vec = Vector((math.cos(az_r), math.sin(az_r), 0.0))
+        rear_dist = dy * 2.35
+        side_dist = dx * 2.25
+        wall_z = float(bmin.z) + dz * 0.56
+
+        # 1. Warm off-white textured lime-plaster rear wall + soft warm-taupe architectural pilaster shade
+        rear_base = Vector((center.x, center.y, wall_z)) + front_vec * rear_dist
+        _spawn_arch_plane("Calib_ArchInt_BounceFront", max(dx, dy) * 3.8, dz * 1.55, rear_base, Vector((center.x, center.y, wall_z)), m_plaster)
+        pil_w, pil_h = max(0.55, dx * 0.34), dz * 1.45
+        pil_c = Vector((center.x, center.y, wall_z)) + front_vec * (rear_dist - 0.06) - right_vec * (dx * 0.58)
+        _spawn_arch_plane("Calib_ArchInt_CornerPilaster", pil_w, pil_h, pil_c, Vector((center.x, center.y, wall_z)), m_pilaster)
+
+        # 2. Tall recessed sunlit sheer-curtain window opening (soft warm folded daylight — ZERO stark black bars!)
+        sheer_w, sheer_h = max(1.15, dx * 0.68), max(1.75, dz * 0.88)
+        sheer_c = Vector((center.x, center.y, float(bmin.z) + sheer_h * 0.52)) + front_vec * (rear_dist - 0.04) + right_vec * (dx * 0.32)
+        _spawn_arch_plane("Calib_ArchInt_SheerCurtainWindow", sheer_w, sheer_h, sheer_c, Vector((center.x, center.y, sheer_c.z)), m_sheer_win)
+
+        # 3. Soft warm-plaster side return wall + warm natural wood rear floor + off-white ceiling
+        side_base = Vector((center.x, center.y, wall_z)) + right_vec * side_dist
+        _spawn_arch_plane("Calib_ArchInt_BounceRight", max(dx, dy) * 3.8, dz * 1.55, side_base, Vector((center.x, center.y, wall_z)), m_plaster)
+        floor_c = Vector((center.x, center.y, float(bmin.z) - 0.005)) + front_vec * (dy * 1.10)
+        _spawn_arch_plane("Calib_ArchInt_RearFloor", dx * 4.2, dy * 3.6, floor_c, floor_c + Vector((0, 0, 1.0)), m_oak_flr)
+        ceil_c = Vector((center.x, center.y, float(bmax.z) + 0.12)) + front_vec * (dy * 0.80)
+        _spawn_arch_plane("Calib_ArchInt_BounceCeil", dx * 4.2, dy * 3.8, ceil_c, ceil_c - Vector((0, 0, 1.0)), m_ceil)
+
+    elif rig == "arch_daylight":
+        # Physical MULTIPLE_SCATTERING sun + sky carries primary lighting; no studio softbox slabs needed!
+        pass
+
+    elif rig == "luxury_dark" or add_commercial_key_rim:
         key_l = _create_commercial_area_light(
             "Calib_Key_Softbox", col, center, radius,
-            az_deg=-42.0, el_deg=34.0, dist_mult=4.4,
+            az_deg=-42.0 + az_off, el_deg=34.0, dist_mult=4.4,
             size_x=radius * 2.6, size_y=radius * 1.6,
-            color_rgb=(1.0, 0.975, 0.945), irradiance_gain=2.5, spread_deg=78.0,
+            color_rgb=(1.0, 0.975, 0.945), irradiance_gain=2.5, spread_deg=72.0,
+            gradient_profile="softbox_scrim", min_z=min_light_z,
         )
         rim_l = _create_commercial_area_light(
             "Calib_Rim_Strip", col, center, radius,
-            az_deg=136.0, el_deg=26.0, dist_mult=4.2,
+            az_deg=136.0 + az_off, el_deg=26.0, dist_mult=4.2,
             size_x=radius * 0.65, size_y=radius * 3.4,
             color_rgb=(0.955, 0.975, 1.0), irradiance_gain=3.5, spread_deg=52.0,
+            gradient_profile="v_gradient", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         top_l = _create_commercial_area_light(
             "Calib_Accent_Overhead", col, center, radius,
-            az_deg=172.0, el_deg=74.0, dist_mult=3.8,
+            az_deg=172.0 + az_off, el_deg=74.0, dist_mult=3.8,
             size_x=radius * 3.0, size_y=radius * 0.75,
             color_rgb=(1.0, 1.0, 1.0), irradiance_gain=1.5, spread_deg=65.0,
+            gradient_profile="soft_edge_strip", min_z=min_light_z,
+            visible_diffuse=False, visible_glossy=True, visible_transmission=True,
         )
         commercial_lights.extend([key_l.name, rim_l.name, top_l.name])
+        rig_objects.extend([key_l.name, rim_l.name, top_l.name])
         created_objs.extend([key_l.name, rim_l.name, top_l.name])
+        floor_exclude_lights.extend([rim_l, top_l])
+        _spawn_neg_flags([
+            ("Calib_Hero_NegFill", 68.0, 14.0, 3.4, 1.8, 2.0),
+        ], albedo=0.005)
 
-        # Shadow-side glossy negative-fill card for clean luxury light-to-dark specular roll-off
-        neg_mat = _ensure_neg_fill_material()
-        az_nf = math.radians(68.0)
-        nf_loc = center + Vector((radius * 3.4 * math.sin(az_nf), -radius * 3.4 * math.cos(az_nf), radius * 0.45))
-        nf_obj = _create_neg_fill_card("Calib_Hero_NegFill", col, radius * 1.8, radius * 2.0, nf_loc, center, neg_mat, visible_transmission=True)
-        created_objs.append(nf_obj.name)
+    floor_ll_excluded: List[str] = []
+    if floor_obj is not None and floor_light_linking and floor_exclude_lights:
+        floor_ll_excluded = _apply_floor_light_linking(floor_obj, floor_exclude_lights)
 
-    # 3. Four Standardized Lookdev Calibration Cameras (exact 8-corner FOV framing -> zero edge cropping!)
+    # 3. Four Standardized Lookdev Calibration Cameras
+    # v2.1.0 Macro Tightening: threshold raised to radius < 0.12m (catches strapped watches ~0.09-0.11m!) -> 65-78% frame fill!
+    is_macro_subject = (radius < 0.12)
+    hero_margin = 0.88 if is_macro_subject else 1.24
+    hero_lens = 85.0 if is_macro_subject else (35.0 if rig == "arch_daylight" else (32.0 if rig == "arch_interior" else 65.0))
+    hero_el = 25.0 if is_macro_subject else 22.0
     cam_specs = [
-        ("Hero34", 32.0, 22.0, 1.24, 65.0),
-        ("Grazing80", 64.0, 11.0, 1.18, 65.0),
-        ("Macro", 22.0, 16.0, 0.65, 95.0),
-        ("BackRim", 148.0, 19.0, 1.24, 65.0),
+        ("Hero34", 32.0 + az_off, hero_el, hero_margin, hero_lens),
+        ("Grazing80", 64.0 + az_off, 11.0, 1.00 if is_macro_subject else 1.18, hero_lens),
+        ("Macro", 22.0 + az_off, 16.0, 0.65, 95.0),
+        ("BackRim", 148.0 + az_off, 19.0, hero_margin, hero_lens),
     ]
     cameras = {}
+    dx_b, dy_b, dz_b = float(bmax.x - bmin.x), float(bmax.y - bmin.y), float(bmax.z - bmin.z)
+    use_interior_cam = (rig == "arch_interior") and (min(dx_b, dy_b) >= 0.8) and (dz_b >= 0.8)
     for key, az, el, fill_margin, lens in cam_specs:
-        cam_obj = _create_calib_camera(
-            CALIB_CAM_NAMES[key], col, scene, center, bmin, bmax, radius, az, el, fill_margin, lens
-        )
+        if key == "Hero34" and use_interior_cam:
+            cam_data = bpy.data.cameras.new(CALIB_CAM_NAMES[key])
+            cam_data.lens = 32.0
+            cam_data.sensor_width = 36.0
+            cam_data.clip_start = 0.02
+            cam_data.clip_end = max(100.0, radius * 60.0)
+            cam_obj = bpy.data.objects.new(CALIB_CAM_NAMES[key], cam_data)
+            col.objects.link(cam_obj)
+            az_i = math.radians(34.0 + az_off)
+            open_dir = Vector((math.sin(az_i), -math.cos(az_i), 0.0))
+            in_dist = min(dx_b, dy_b) * 0.46
+            cam_obj.location = Vector((
+                center.x + open_dir.x * in_dist,
+                center.y + open_dir.y * in_dist,
+                float(bmin.z) + dz_b * 0.50,
+            ))
+            aim_pt = Vector((
+                center.x - open_dir.x * (min(dx_b, dy_b) * 0.14),
+                center.y - open_dir.y * (min(dx_b, dy_b) * 0.14),
+                float(bmin.z) + dz_b * 0.44,
+            ))
+            cam_obj.rotation_euler = (aim_pt - cam_obj.location).to_track_quat("-Z", "Y").to_euler()
+            # Subtle photographic DOF (f/4.5) when an interior mirror is present: subject stays tack-sharp while distant rear room softens naturally!
+            has_interior_mirror = any(
+                any(k in o.name.lower() for k in ("mirror", "vanity", "镜"))
+                or any(slot.material and any(k in slot.material.name.lower() for k in ("mirror", "镜")) for slot in o.material_slots)
+                for o in scene.objects
+                if o.type == "MESH" and not any(c.name == STUDIO_COLLECTION for c in o.users_collection)
+            )
+            if has_interior_mirror:
+                cam_data.dof.use_dof = True
+                cam_data.dof.focus_distance = max(0.3, float((aim_pt - cam_obj.location).length))
+                cam_data.dof.aperture_fstop = 4.5
+        else:
+            cam_obj = _create_calib_camera(
+                CALIB_CAM_NAMES[key], col, scene, center, bmin, bmax, radius, az, el, fill_margin, lens
+            )
         cameras[key] = cam_obj.name
         created_objs.append(cam_obj.name)
 
-    scene.camera = bpy.data.objects[CALIB_CAM_NAMES["Hero34"]]
+    if preserve_camera and existing_cam is not None and existing_cam.name in bpy.data.objects:
+        scene.camera = existing_cam
+    else:
+        scene.camera = bpy.data.objects[CALIB_CAM_NAMES["Hero34"]]
     bpy.context.view_layer.update()
 
     return {
         "status": "activated",
         "studio_collection": STUDIO_COLLECTION,
-        "studio_mood": mood,
+        "studio_mood": s_mood,
+        "mood": bev_mood,
+        "surface": surf_key,
         "studio_rig": rig,
+        "look": resolved_look,
+        "samples": effective_samples,
+        "preview": bool(preview),
+        "blur_glossy": float(scene.cycles.blur_glossy),
+        "sample_clamp_indirect": float(scene.cycles.sample_clamp_indirect),
+        "front_az_deg": az_off,
         "enable_caustics": bool(caustics_active),
+        "is_macro_subject": bool(is_macro_subject),
         "hero_center": [round(float(x), 4) for x in center],
         "hero_radius_m": round(float(radius), 4),
         "floor_albedo": round(resolved_floor_alb, 4),
-        "floor_roughness": resolved_floor_rough,
-        "add_cyclorama": bool(add_cyclorama),
+        "floor_roughness": round(resolved_floor_rough, 4),
+        "floor_specular": round(resolved_floor_spec, 4),
+        "floor_glare_free": bool(floor_glare_free),
+        "floor_light_linked_excludes": floor_ll_excluded,
+        "neg_fill_objects": neg_fill_objects,
+        "add_cyclorama": bool(resolved_cyclorama),
         "add_neg_fill": bool(add_neg_fill),
         "add_commercial_key_rim": bool(add_commercial_key_rim),
         "commercial_lights": commercial_lights,
@@ -1286,7 +2320,7 @@ def activate_calib_studio(
         "world": world_info,
         "engine": engine_info,
         "cameras": cameras,
-        "active_camera": scene.camera.name,
+        "active_camera": scene.camera.name if scene.camera else None,
         "created_objects": created_objs,
     }
 
@@ -1305,7 +2339,7 @@ def switch_calib_camera(cam_key: str = "Hero34") -> dict:
 def restore_original_scene(remove_studio: bool = False) -> dict:
     """Restore original scene World, Camera, Color Management, and Lights non-destructively.
 
-    Keeps `World_Calib_Neutral_HDRI` protected via `use_fake_user=True` for future re-checks.
+    Keeps calibration worlds protected via `use_fake_user=True` for future re-checks.
     """
     scene = bpy.context.scene
     restored_fields: List[str] = []
@@ -1353,6 +2387,7 @@ def restore_original_scene(remove_studio: bool = False) -> dict:
     if col is not None:
         if remove_studio:
             _clear_collection_objects(col)
+            _cleanup_light_linking_collection()
             if col.name in scene.collection.children:
                 scene.collection.children.unlink(col)
             bpy.data.collections.remove(col)
@@ -1365,23 +2400,31 @@ def restore_original_scene(remove_studio: bool = False) -> dict:
     return {
         "status": "restored",
         "restored_fields": restored_fields,
-        "preserved_calib_world": CALIB_WORLD_NAME in bpy.data.worlds,
+        "preserved_calib_world": (CALIB_WORLD_NAME in bpy.data.worlds) or (ARCH_WORLD_NAME in bpy.data.worlds),
     }
 
 
 def _cli_main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    parser = argparse.ArgumentParser(description="Non-destructive SUB 3A Real Poly Haven HDRI / Commercial Studio")
+    parser = argparse.ArgumentParser(description="Non-destructive Commercial Lookdev Calibration Studio")
     parser.add_argument("action", choices=["activate", "restore", "camera"], default="activate", nargs="?")
     parser.add_argument("--preset", default="neutral_softbox")
     parser.add_argument("--studio-mood", choices=["neutral", "luxury_dark"], default="neutral")
-    parser.add_argument("--studio-rig", choices=list(VALID_STUDIO_RIGS), default="standard", help="Specialized lookdev lighting rig")
-    parser.add_argument("--enable-caustics", action="store_true", help="Enable unclamped sharp Cycles caustics + pinpoint sparkle keys + semi-matte table")
-    parser.add_argument("--hdri-contrast", type=float, default=None, help="HDRI RGB Gamma contrast curve (e.g. 1.25–1.45)")
-    parser.add_argument("--camera-bg-grey", type=float, default=None, help="Linear camera backdrop grey (default 0.07 neutral / 0.022 luxury_dark)")
-    parser.add_argument("--floor-albedo", type=float, default=None, help="Linear satin floor albedo (default 0.10 neutral / 0.025 luxury_dark)")
+    parser.add_argument("--studio-rig", choices=list(VALID_STUDIO_RIGS), default="neutral_commercial", help="Specialized lookdev lighting rig")
+    parser.add_argument("--surface", choices=list(VALID_SURFACE_PRESETS), default=None, help="Floor procedural surface preset")
+    parser.add_argument("--mood", choices=["warm", "cool"], default="warm", help="Beverage backlit mood")
+    parser.add_argument("--preview", action="store_true", help="Fast 48 spp preview sampling")
+    parser.add_argument("--enable-caustics", action="store_true", help="Enable sharp Cycles caustics + pinpoint sparkle keys + semi-matte table")
+    parser.add_argument("--hdri-contrast", type=float, default=None, help="HDRI RGB Gamma contrast curve (e.g. 1.25-1.45)")
+    parser.add_argument("--camera-bg-grey", type=float, default=None, help="Linear camera backdrop grey")
+    parser.add_argument("--floor-albedo", type=float, default=None, help="Linear satin floor albedo")
+    parser.add_argument("--floor-roughness", type=float, default=None, help="Override floor roughness")
+    parser.add_argument("--no-floor-light-linking", action="store_true", help="Disable floor glare Light Linking")
+    parser.add_argument("--front-az-deg", type=float, default=0.0, help="Rotate rig/camera azimuth to match asset front")
+    parser.add_argument("--preserve-camera", action="store_true", help="Keep existing scene camera active")
+    parser.add_argument("--samples", type=int, default=112)
     parser.add_argument("--grayscale", dest="grayscale", action="store_true", default=None, help="Force Rec.709 grayscale HDRI")
-    parser.add_argument("--no-grayscale", dest="grayscale", action="store_false", help="Force full-color HDRI (overrides manifest grayscale_default)")
+    parser.add_argument("--no-grayscale", dest="grayscale", action="store_false", help="Force full-color HDRI")
     parser.add_argument("--show-hdri-bg", action="store_true", help="Show the real Poly Haven studio HDRI directly in camera background")
     parser.add_argument("--add-neg-fill", action="store_true", help="Add optional off-camera black negative-fill flags")
     parser.add_argument("--add-commercial-key-rim", action="store_true", help="Add scale-invariant commercial Key softbox + Rim strip + Overhead ribbon")
@@ -1389,7 +2432,7 @@ def _cli_main() -> None:
     parser.add_argument("--strength", type=float, default=None)
     parser.add_argument("--glossy-clamp", type=float, default=1.0)
     parser.add_argument("--view-transform", default="AgX")
-    parser.add_argument("--look", default="AgX - Base Contrast")
+    parser.add_argument("--look", default=None)
     parser.add_argument("--optical-tier", default="standard")
     parser.add_argument("--camera", default="Hero34")
     parser.add_argument("--remove", action="store_true")
@@ -1412,9 +2455,17 @@ def _cli_main() -> None:
             hdri_contrast=args.hdri_contrast,
             camera_bg_grey=args.camera_bg_grey,
             floor_albedo=args.floor_albedo,
+            floor_roughness=args.floor_roughness,
+            floor_light_linking=not args.no_floor_light_linking,
             add_commercial_key_rim=args.add_commercial_key_rim,
             studio_rig=args.studio_rig,
             enable_caustics=args.enable_caustics,
+            front_az_deg=args.front_az_deg,
+            preserve_camera=args.preserve_camera,
+            samples=args.samples,
+            surface=args.surface,
+            mood=args.mood,
+            preview=args.preview,
         )
     elif args.action == "camera":
         res = switch_calib_camera(args.camera)

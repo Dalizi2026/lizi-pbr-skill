@@ -178,9 +178,15 @@ def _inspect_mesh_topology(obj: bpy.types.Object) -> dict:
 def audit_scene(
     target_objects: Optional[Sequence[Any]] = None,
     save_json_path: Optional[str | Path] = None,
+    *, domain: str = "auto", expected_span_m: Optional[float] = None,
 ) -> dict:
     """Perform a complete non-destructive Phase 0 geometry & material audit of the active scene."""
     scene = bpy.context.scene
+    if domain not in {"auto", "product", "architecture", "automotive"}:
+        raise ValueError("Unknown audit domain")
+    unit_m = float(scene.unit_settings.scale_length)
+    if expected_span_m is not None and (not math.isfinite(expected_span_m) or expected_span_m <= 0):
+        raise ValueError("expected_span_m must be a known positive dimension of this selection")
     depsgraph = bpy.context.evaluated_depsgraph_get()
     _ = depsgraph  # ensure evaluated transforms are current
 
@@ -188,7 +194,9 @@ def audit_scene(
         objs = []
         for item in target_objects:
             o = item if isinstance(item, bpy.types.Object) else bpy.data.objects.get(str(item))
-            if o is not None and o.type == "MESH":
+            if o is None or o.type != "MESH":
+                raise ValueError(f"Missing audit mesh {item!r}. Verify object name and type.")
+            if o not in objs:
                 objs.append(o)
     else:
         objs = [
@@ -206,7 +214,7 @@ def audit_scene(
     # Pre-pass: compute world AABBs for all meshes to derive scene_radius and 3D part adjacency!
     obj_bounds: dict[str, tuple[Vector, Vector, Vector]] = {}
     for obj in objs:
-        bmin, bmax, dims = _world_bbox(obj)
+        bmin, bmax, dims = (v * unit_m for v in _world_bbox(obj))
         obj_bounds[obj.name] = (bmin, bmax, dims)
         scene_min = Vector((min(scene_min.x, bmin.x), min(scene_min.y, bmin.y), min(scene_min.z, bmin.z)))
         scene_max = Vector((max(scene_max.x, bmax.x), max(scene_max.y, bmax.y), max(scene_max.z, bmax.z)))
@@ -217,19 +225,40 @@ def audit_scene(
         float(scene_max.y - scene_min.y),
         float(scene_max.z - scene_min.z),
     ) if objs else 0.0
-    adj_thresh_m = max(0.008, scene_radius_m * 0.06)
+    if expected_span_m is not None and combined_max_dim_m:
+        ratio = combined_max_dim_m / expected_span_m
+        if ratio >= 10 or ratio <= .1:
+            blockers.append(dict(object="<selection>", code="REFERENCE_SCALE_MISMATCH",
+                message=f"Selection spans {combined_max_dim_m:g} m, expected {expected_span_m:g} m. Check import units and selection."))
+        elif not .9 <= ratio <= 1.1:
+            warnings.append(dict(object="<selection>", code="CHECK_REFERENCE_SCALE",
+                message=f"Measured/expected span = {ratio:.3g}. Check measurement axis and selection."))
+    # AABB proximity is a shortlist only. Bound pair checks by the sparsest axis.
+    adj_thresh_m = min(.05, max(.0005, scene_radius_m * .06))
+    neighbours = {name: [] for name in obj_bounds}
+    sweep_axis = max(range(3), key=lambda i: scene_max[i] - scene_min[i])
+    active = []
+    for current in sorted(obj_bounds, key=lambda k: obj_bounds[k][0][sweep_axis]):
+        lo, hi, _ = obj_bounds[current]
+        active = [k for k in active if obj_bounds[k][1][sweep_axis] + adj_thresh_m >= lo[sweep_axis]]
+        for k in active:
+            a, b, _ = obj_bounds[k]
+            if all(b[i]+adj_thresh_m >= lo[i] and hi[i]+adj_thresh_m >= a[i] for i in range(3)):
+                neighbours[k].append(current)
+                neighbours[current].append(k)
+        active.append(current)
 
     def _compute_adjacent_parts(name_a: str) -> List[dict]:
         amin, amax, _ = obj_bounds[name_a]
         adj: List[dict] = []
-        for name_b, (bmin_b, bmax_b, _) in obj_bounds.items():
-            if name_b == name_a:
-                continue
+        for name_b in neighbours[name_a]:
+            bmin_b, bmax_b, _ = obj_bounds[name_b]
             gx = max(0.0, max(amin.x - bmax_b.x, bmin_b.x - amax.x))
             gy = max(0.0, max(amin.y - bmax_b.y, bmin_b.y - amax.y))
             gz = max(0.0, max(amin.z - bmax_b.z, bmin_b.z - amax.z))
             gap = math.sqrt(gx * gx + gy * gy + gz * gz)
-            if gap <= adj_thresh_m:
+            local_size = min(max(obj_bounds[name_a][2]), max(obj_bounds[name_b][2]))
+            if gap <= min(adj_thresh_m, max(.0005, local_size * .1)):
                 cc: List[float] = []
                 for ax in range(3):
                     lo = max(amin[ax], bmin_b[ax])
@@ -240,7 +269,7 @@ def audit_scene(
                         cc.append(round(float((amax[ax] + bmin_b[ax]) * 0.5), 5))
                     else:
                         cc.append(round(float((bmax_b[ax] + amin[ax]) * 0.5), 5))
-                adj.append({"object": name_b, "gap_m": round(float(gap), 5), "contact_center": cc})
+                adj.append({"object": name_b, "gap_m": round(float(gap), 5), "contact_center": cc, "basis": "bbox_candidate_m"})
         adj.sort(key=lambda item: item["gap_m"])
         return adj
 
@@ -271,12 +300,12 @@ def audit_scene(
         slot_nsum = [Vector((0.0, 0.0, 0.0)) for _ in range(n_slots)]
         if n_slots > 0 and len(obj.data.polygons) > 0:
             mw = obj.matrix_world
-            rot3 = mw.to_3x3()
+            rot3 = mw.to_3x3().inverted_safe().transposed()
             for poly in obj.data.polygons:
                 si = poly.material_index
                 if 0 <= si < n_slots:
                     slot_counts[si] += 1
-                    wc = mw @ poly.center
+                    wc = (mw @ poly.center) * unit_m
                     sbmin = slot_bmin[si]
                     sbmax = slot_bmax[si]
                     if wc.x < sbmin.x: sbmin.x = wc.x
@@ -285,7 +314,7 @@ def audit_scene(
                     if wc.x > sbmax.x: sbmax.x = wc.x
                     if wc.y > sbmax.y: sbmax.y = wc.y
                     if wc.z > sbmax.z: sbmax.z = wc.z
-                    slot_nsum[si] += (rot3 @ poly.normal)
+                    slot_nsum[si] += (rot3 @ poly.normal).normalized()
 
         slots = []
         for idx, slot in enumerate(obj.material_slots):
@@ -332,16 +361,11 @@ def audit_scene(
             warnings.append({"object": obj.name, "code": "UNAPPLIED_SCALE", "message": msg})
 
         max_dim_m = max(float(dims.x), float(dims.y), float(dims.z))
-        # Block unscaled mm CAD (>10m) OR whole-scene micro-scale (<0.005m) without false-positiving real 1mm parts (e.g. pen ball)!
-        if topo["poly_count"] > 0 and (max_dim_m > 10.0 or (max_dim_m < 0.001 and combined_max_dim_m < 0.005)):
-            msg = (
-                f"Object '{obj.name}' has extreme real-world dimension {max_dim_m:.4f} m "
-                f"({[round(float(d), 4) for d in dims]} m) — likely unscaled mm/cm CAD import! "
-                "Apply global_scale=0.001 (or normalize to real meters) + transform_apply(scale=True) "
-                "before building shaders so Bevel/AO/Bump/SSS distances stay physically valid."
-            )
-            obj_issues.append(msg)
-            blockers.append({"object": obj.name, "code": "EXTREME_DIMENSIONS_MM_SUSPECT", "message": msg})
+        # A building, bus or installation can legitimately be over ten metres.
+        limit_m = {"product": 10, "architecture": 5000, "automotive": 60, "auto": 5000}[domain]
+        if expected_span_m is None and topo["poly_count"] and (max_dim_m > limit_m or combined_max_dim_m < .0005):
+            warnings.append(dict(object=obj.name, code="VERIFY_SCALE",
+                message=f"{max_dim_m:g} m. Confirm against a known dimension before scaling any geometry."))
 
         if topo["inverted_normal_suspect"]:
             msg = f"Closed mesh '{obj.name}' has negative signed volume ({topo['signed_volume']}); normals appear inverted."
@@ -457,7 +481,7 @@ def audit_scene(
             "dims": dims_list,
             "dimensions_m": dims_list,
             "part_size_m": round(part_size_m, 5),
-            "bbox_center_world": bctr_list,
+            "bbox_center_world": [float(x) for x in ((bmin+bmax) * (.5 / unit_m))],
             "adjacent_parts": _compute_adjacent_parts(obj.name),
             "topology": topo,
             "uv_layers": uv_layers,
@@ -496,6 +520,8 @@ def audit_scene(
     report = {
         "blender_version": bpy.app.version_string,
         "scene_name": scene.name,
+        "domain": domain, "expected_span_m": expected_span_m,
+        "coordinate_units": "bbox, slot centres, contact_center and dimensions in metres. bbox_center_world in Blender units.",
         "render_engine": scene.render.engine,
         "unit_system": scene.unit_settings.system,
         "unit_scale_length": round(float(scene.unit_settings.scale_length), 6),
@@ -532,10 +558,12 @@ def _cli_main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     parser = argparse.ArgumentParser(description="Phase 0 Scene & Geometry Audit (Blender 5.2.1 Cycles PBR)")
     parser.add_argument("--output", "-o", default=None, help="Optional JSON output path")
+    parser.add_argument("--domain", choices=["auto","product","architecture","automotive"], default="auto")
+    parser.add_argument("--expected-span-m", type=float, help="Known longest world-axis span of selected set in metres")
     parser.add_argument("--objects", nargs="*", default=None, help="Optional subset of object names")
     args = parser.parse_args(argv)
     print_official_banner()
-    res = audit_scene(target_objects=args.objects, save_json_path=args.output)
+    res = audit_scene(target_objects=args.objects, save_json_path=args.output, domain=args.domain, expected_span_m=args.expected_span_m)
     res["skill_origin"] = get_official_origin_meta()
     print(json.dumps(res, indent=2, ensure_ascii=False))
 

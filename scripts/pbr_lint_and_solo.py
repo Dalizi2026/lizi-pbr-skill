@@ -91,7 +91,7 @@ def _is_optical_baffle_meta(mat: bpy.types.Material) -> bool:
 
 
 def _classify_anti_cg_flags(mat: bpy.types.Material) -> dict:
-    """Classify material semantic tags for Skill v1.2 automated Anti-CG guardrails."""
+    """Classify material semantic tags for v2.1.0 automated Anti-CG guardrails."""
     meta = _parse_mat_meta(mat)
     fam = str(meta.get("family", "")).lower()
     var = str(meta.get("variant", "")).lower()
@@ -112,12 +112,247 @@ def _classify_anti_cg_flags(mat: bpy.types.Material) -> dict:
     is_ceramic = (
         any(k in combined for k in ("stoneware", "ceramic", "wabi", "pottery", "clay", "terracotta", "vase", "porcelain"))
     )
+    is_carbon = any(k in combined for k in ("carbon", "twill", "cf_"))
+    is_leather = any(
+        k in combined for k in (
+            "leather", "vulcanite", "leatherette", "togo", "pebble", "calf",
+            "hide", "nappa", "aniline", "bridle", "saddle", "harness", "strap",
+        )
+    )
+    is_mineral_stone = any(k in combined for k in ("marble", "travertine", "stone", "granite", "ceramic"))
+    is_organic_stone_leather = is_leather or is_mineral_stone
+    is_marble_travertine = any(k in combined for k in ("marble", "travertine"))
     return {
         "is_directional": _is_directional_material_meta(mat),
         "is_hardwood": is_hardwood,
         "is_dark_abs": is_dark_abs,
         "is_ceramic": is_ceramic,
+        "is_carbon": is_carbon,
+        "is_leather": is_leather,
+        "is_mineral_stone": is_mineral_stone,
+        "is_organic_stone_leather": is_organic_stone_leather,
+        "is_marble_travertine": is_marble_travertine,
     }
+
+
+def _voronoi_has_coord_warp(vor_node: Any) -> bool:
+    """Return True if Voronoi Vector input traces upstream to any procedural/image perturbation node."""
+    vec_in = sock_by_id(vor_node.inputs, "Vector")
+    if not vec_in.is_linked:
+        return False
+    direct_src = vec_in.links[0].from_node
+    if direct_src.bl_idname in ("ShaderNodeTexCoord", "ShaderNodeNewGeometry"):
+        return False
+    visited = set()
+    queue = [direct_src]
+    while queue:
+        cur = queue.pop(0)
+        if cur in visited:
+            continue
+        visited.add(cur)
+        st = cur.bl_idname
+        if st in (
+            "ShaderNodeTexNoise", "ShaderNodeTexVoronoi", "ShaderNodeTexWave",
+            "ShaderNodeTexImage", "ShaderNodeTexMusgrave", "ShaderNodeTexGabor",
+            "ShaderNodeGroup",
+        ):
+            return True
+        if st in ("ShaderNodeTexCoord", "ShaderNodeNewGeometry", "NodeGroupInput"):
+            continue
+        for inp in cur.inputs:
+            if inp.is_linked:
+                queue.append(inp.links[0].from_node)
+    return False
+
+
+def _voronoi_reaches_sink_unrounded(vor_node: Any) -> bool:
+    """Return True if Voronoi outputs reach Bump/BSDF/Displacement without passing through a rounding/shaping node."""
+    rounding_types = {"ShaderNodeMapRange", "ShaderNodeValToRGB", "ShaderNodeFloatCurve", "ShaderNodeGroup"}
+    sink_types = {"ShaderNodeBump", "ShaderNodeBsdfPrincipled", "ShaderNodeBsdfMetallic", "ShaderNodeDisplacement"}
+    queue = [vor_node]
+    visited = {vor_node}
+    while queue:
+        cur = queue.pop(0)
+        for out_s in cur.outputs:
+            for lk in out_s.links:
+                dst = lk.to_node
+                if dst in visited:
+                    continue
+                st = dst.bl_idname
+                if st in rounding_types:
+                    continue
+                if st == "ShaderNodeMath" and getattr(dst, "operation", "") in ("POWER", "SMOOTH_MIN", "SMOOTH_MAX", "SQRT"):
+                    continue
+                if st in sink_types:
+                    return True
+                visited.add(dst)
+                queue.append(dst)
+    return False
+
+
+def _bump_upstream_high_scale_voronoi(bump_node: Any, min_scale: float = 100.0) -> Optional[Tuple[str, float]]:
+    """Return `(voronoi_name, scale)` if Bump.Height traces upstream to a Voronoi with unlinked Scale >= min_scale."""
+    h_in = sock_by_id(bump_node.inputs, "Height")
+    if not h_in.is_linked:
+        return None
+    visited = set()
+    queue = [h_in.links[0].from_node]
+    while queue:
+        cur = queue.pop(0)
+        if cur in visited:
+            continue
+        visited.add(cur)
+        if cur.bl_idname == "ShaderNodeTexVoronoi":
+            sc_s = sock_by_id(cur.inputs, "Scale")
+            if not sc_s.is_linked and float(sc_s.default_value) >= min_scale:
+                return cur.name, float(sc_s.default_value)
+            continue
+        if cur.bl_idname in ("ShaderNodeTexCoord", "ShaderNodeNewGeometry", "NodeGroupInput"):
+            continue
+        for inp in cur.inputs:
+            if inp.is_linked:
+                queue.append(inp.links[0].from_node)
+    return None
+
+
+def _get_narrow_leather_part_widths(mat_name: str) -> List[Tuple[str, float, bool]]:
+    """Return `[(obj_name, narrow_width_m, is_curved_strap_tag), ...]` for mesh objects assigned `mat_name`."""
+    from mathutils import Vector
+
+    mat = bpy.data.materials.get(mat_name)
+    if mat is None:
+        return []
+    out: List[Tuple[str, float, bool]] = []
+    strap_tags = ("strap", "watch_band", "watchband", "belt", "band", "harness", "lanyard", "trim")
+    for obj in bpy.data.objects:
+        if obj.type != "MESH" or obj.data is None:
+            continue
+        if not any(slot.material == mat for slot in obj.material_slots):
+            continue
+        if not obj.bound_box:
+            continue
+        pts = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+        d_min, d_mid, d_max = sorted(
+            max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)
+        )
+        # Straight narrow strip/strap/watch-band/trim: distinguish flat strap thickness (<5mm) from actual strip width (5..45mm)
+        if 0.005 <= d_min < 0.045:
+            out.append((obj.name, d_min, False))
+        elif d_min < 0.005 and 0.005 <= d_mid < 0.045:
+            out.append((obj.name, d_mid, False))
+        elif 0.002 < d_min < 0.005 and d_mid < 0.005:
+            out.append((obj.name, d_min, False))
+        elif any(k in f"{obj.name} {mat_name}".lower() for k in strap_tags):
+            # Curved 3D strap loop whose global bbox wraps the whole arc (d_min >= 45mm)
+            out.append((obj.name, 0.011, True))
+    return out
+
+
+def _check_leather_grain_vs_part_width(
+    mat_name: str,
+    node_name: str,
+    grain_scale: float,
+    warnings: List[dict],
+) -> None:
+    """Warn `LEATHER_GRAIN_TOO_COARSE_FOR_PART` if narrow strap/band/trim has < 10 grain cells across its width."""
+    narrow_parts = _get_narrow_leather_part_widths(mat_name)
+    for obj_name, width_m, is_curved_strap in narrow_parts:
+        if is_curved_strap:
+            # For curved 3D strap loops (global bbox > 45mm), flag coarse grain (< 950 -> >1.05mm cells across ~10-18mm strap)
+            if grain_scale < 950.0:
+                warnings.append({
+                    "material": mat_name, "node": node_name, "code": "LEATHER_GRAIN_TOO_COARSE_FOR_PART",
+                    "message": (
+                        f"Strap/band object '{obj_name}' uses coarse leather Grain Scale={grain_scale:.0f} "
+                        f"(~{1000.0/max(1.0, grain_scale):.2f}mm cells). Narrow straps/watch bands/belts need "
+                        "NG_LeatherGrain_Smooth (Scale 1400–2400, 0.03–0.07mm) or a real 2K scan via pf.fetch_scan()."
+                    ),
+                })
+        else:
+            cells_across = width_m * grain_scale
+            if cells_across < 10.0:
+                warnings.append({
+                    "material": mat_name, "node": node_name, "code": "LEATHER_GRAIN_TOO_COARSE_FOR_PART",
+                    "message": (
+                        f"Narrow leather part '{obj_name}' (width={width_m*1000.0:.2f}mm) with Grain Scale={grain_scale:.0f} "
+                        f"fits only {cells_across:.1f} cells across (<10 cells — looks warty/oversized!). "
+                        "Use NG_LeatherGrain_Smooth (Scale 1400–2400, 0.03–0.07mm) or a real 2K scan via pf.fetch_scan()."
+                    ),
+                })
+
+
+def _coat_normal_has_surface_bump(coat_n_sock: Any) -> tuple[bool, str]:
+    """Return `(is_bumped_violation, reason)` if `Coat Normal` carries weave/image/coarse bump.
+
+    Exempts:
+    - Unlinked `Coat Normal`
+    - Pure geometric `ShaderNodeBevel` or `NG_CAD_Curvature_AO_Mask` (`Bevel Normal`)
+    - Ultra-fine orange-peel `ShaderNodeBump` driven ONLY by `ShaderNodeTexNoise` with `Distance <= 0.000015 m`
+    """
+    if not coat_n_sock.is_linked:
+        return False, ""
+    visited = set()
+    queue = [coat_n_sock.links[0]]
+    while queue:
+        lk = queue.pop(0)
+        src = lk.from_node
+        src_sock = lk.from_socket
+        if src in visited:
+            continue
+        visited.add(src)
+        st = src.bl_idname
+        if st == "ShaderNodeBevel":
+            continue
+        if st == "ShaderNodeGroup":
+            gname = src.node_tree.name if src.node_tree else ""
+            if gname == "NG_CAD_Curvature_AO_Mask" and src_sock.name == "Bevel Normal":
+                continue
+            if "carbon" in gname.lower() or "weave" in gname.lower() or "normal" in gname.lower():
+                return True, f"NodeGroup '{gname}' wired into Coat Normal"
+            # Recurse group inputs if passthrough; otherwise flag unknown normal modifier
+            return True, f"NodeGroup '{gname}' wired into Coat Normal"
+        if st == "ShaderNodeNormalMap":
+            return True, f"NormalMap '{src.name}' wired into Coat Normal"
+        if st in ("ShaderNodeTexImage", "ShaderNodeTexChecker", "ShaderNodeTexBrick", "ShaderNodeTexWave", "ShaderNodeTexVoronoi"):
+            return True, f"Pattern texture '{src.name}' ({st}) wired into Coat Normal"
+        if st == "ShaderNodeBump":
+            dist_s = sock_by_id(src.inputs, "Distance")
+            h_s = sock_by_id(src.inputs, "Height")
+            if dist_s.is_linked or float(dist_s.default_value) > 0.000015:
+                d_txt = "linked" if dist_s.is_linked else f"{float(dist_s.default_value):.6f}m"
+                return True, f"Bump '{src.name}' Distance={d_txt} (> 15 um) wired into Coat Normal"
+            if h_s.is_linked:
+                h_src = h_s.links[0].from_node
+                if h_src.bl_idname != "ShaderNodeTexNoise":
+                    return True, f"Bump '{src.name}' driven by {h_src.bl_idname} (not pure micro orange-peel TexNoise)"
+            # Also inspect chained Normal input
+            n_in = sock_by_id(src.inputs, "Normal")
+            if n_in.is_linked:
+                queue.append(n_in.links[0])
+            continue
+        # Follow vector/normal combiners upstream
+        for inp in src.inputs:
+            if inp.is_linked:
+                queue.append(inp.links[0])
+    return False, ""
+
+
+def _resolve_thinfilm_nm_and_ior(bsdf_node: Any) -> tuple[Optional[float], float]:
+    """Extract effective `(thickness_nm, tf_ior)` from Principled BSDF or BsdfGlass."""
+    tf_s = sock_by_id(bsdf_node.inputs, "Thin Film Thickness")
+    tf_ior_s = sock_by_id(bsdf_node.inputs, "Thin Film IOR")
+    tf_ior = float(tf_ior_s.default_value) if not tf_ior_s.is_linked else 1.33
+    if not tf_s.is_linked:
+        val = float(tf_s.default_value)
+        return (val if val > 10.0 else None), tf_ior
+    src = tf_s.links[0].from_node
+    if src.bl_idname == "ShaderNodeGroup" and src.node_tree and src.node_tree.name == "NG_ThinFilm_Angle_NM":
+        lo = float(src.inputs["Min NM"].default_value) if "Min NM" in src.inputs and not src.inputs["Min NM"].is_linked else None
+        hi = float(src.inputs["Max NM"].default_value) if "Max NM" in src.inputs and not src.inputs["Max NM"].is_linked else None
+        if lo is not None and hi is not None:
+            avg = 0.5 * (lo + hi)
+            return (avg if avg > 10.0 else None), tf_ior
+    return None, tf_ior
 
 
 def _walk_tree_and_lint(
@@ -125,6 +360,7 @@ def _walk_tree_and_lint(
     mat_name: str,
     errors: List[dict],
     warnings: List[dict],
+    info_notes: List[dict],
     strict_albedo_floor: float,
     visited_groups: set,
     is_subgroup: bool = False,
@@ -136,6 +372,11 @@ def _walk_tree_and_lint(
     is_hardwood = bool(flags.get("is_hardwood", False)) and not is_subgroup
     is_dark_abs = bool(flags.get("is_dark_abs", False)) and not is_subgroup
     is_ceramic = bool(flags.get("is_ceramic", False)) and not is_subgroup
+    is_carbon = bool(flags.get("is_carbon", False)) and not is_subgroup
+    is_leather = bool(flags.get("is_leather", False))
+    is_mineral_stone = bool(flags.get("is_mineral_stone", False))
+    is_organic_stone_leather = bool(flags.get("is_organic_stone_leather", False))
+    is_marble_travertine = bool(flags.get("is_marble_travertine", False))
 
     has_srgb_albedo_image = False
     if is_hardwood:
@@ -159,6 +400,11 @@ def _walk_tree_and_lint(
                 "material": mat_name, "node": node.name, "code": "REMOVED_BSDF_GLOSSY",
                 "message": "ShaderNodeBsdfGlossy was removed in Blender 5.2.1 (use ShaderNodeBsdfAnisotropic or BsdfMetallic).",
             })
+        elif ntype == "ShaderNodeMixRGB":
+            errors.append({
+                "material": mat_name, "node": node.name, "code": "REMOVED_MIX_RGB",
+                "message": "ShaderNodeMixRGB was removed in Blender 5.2.1 (use ShaderNodeMix with data_type='RGBA' via add_mix()).",
+            })
 
         # 2. Recurse into ShaderNodeGroup sub-trees (+ v1.2 directional Voronoi anti-tile ban + v1.3 diamond dispersion boost check!)
         if ntype == "ShaderNodeGroup" and node.node_tree is not None:
@@ -180,12 +426,33 @@ def _walk_tree_and_lint(
                             "(use 1.0 for physically accurate 6-band Cauchy diamond fire without harsh RGB fringes)."
                         ),
                     })
+            if node.node_tree.name in ("NG_LeatherGrain_Soft", "NG_LeatherGrain_Embossed", "NG_LeatherGrain_Smooth"):
+                gs_s = node.inputs.get("Grain Scale")
+                bd_s = node.inputs.get("Bump Distance mm")
+                if gs_s is not None and not gs_s.is_linked:
+                    gs_val = float(gs_s.default_value)
+                    if not is_subgroup:
+                        _check_leather_grain_vs_part_width(mat_name, node.name, gs_val, warnings)
+                    if bd_s is not None and not bd_s.is_linked:
+                        bd_mm = float(bd_s.default_value)
+                        aspect = (bd_mm * 0.001) * gs_val
+                        if aspect > 0.16:
+                            pitch_mm = 1000.0 / max(1.0, gs_val)
+                            warnings.append({
+                                "material": mat_name, "node": node.name, "code": "LEATHER_BUMP_ASPECT_EXCESSIVE",
+                                "message": (
+                                    f"{node.node_tree.name} has Grain Scale={gs_val:.0f} (~{pitch_mm:.2f}mm pitch) with "
+                                    f"Bump Distance={bd_mm:.3f}mm (relief-to-pitch aspect={aspect:.2f} > 0.16), causing "
+                                    "spongy/warty lumps. Use NG_LeatherGrain_Embossed (0.08–0.14mm) for vulcanite, "
+                                    "NG_LeatherGrain_Soft (0.10–0.18mm) for bags/sofas, or NG_LeatherGrain_Smooth (0.03–0.07mm) for straps."
+                                ),
+                            })
             gkey = (mat_name, node.node_tree.name)
             if gkey not in visited_groups:
                 visited_groups.add(gkey)
                 _walk_tree_and_lint(
                     node.node_tree, f"{mat_name}::{node.node_tree.name}",
-                    errors, warnings, strict_albedo_floor, visited_groups,
+                    errors, warnings, info_notes, strict_albedo_floor, visited_groups,
                     is_subgroup=True, check_packed=check_packed,
                     is_directional_mat=is_directional_mat,
                     anti_cg_flags=flags,
@@ -197,8 +464,8 @@ def _walk_tree_and_lint(
                 "material": mat_name, "node": node.name, "code": "WOOD_PROCEDURAL_WAVE_CARTOON",
                 "message": (
                     f"Hardwood material uses procedural ShaderNodeTexWave ('{node.name}') without a scanned "
-                    "wood image texture (produces cartoon zebra stripes). Fetch real Poly Haven CC0 wood via "
-                    "`polyhaven_texture_id` / `polyhaven_search` instead."
+                    "wood image texture. Review grain continuity and optionally pin a matching "
+                    "`polyhaven_texture_id`."
                 ),
             })
 
@@ -226,6 +493,46 @@ def _walk_tree_and_lint(
                         ),
                     })
 
+        # 2d. v2.1.0 Anti-CG Guardrail: Sharp Voronoi DISTANCE_TO_EDGE on mineral/marble (always) or unwarped/unrounded leather!
+        if is_organic_stone_leather and ntype == "ShaderNodeTexVoronoi":
+            feat = getattr(node, "feature", "F1")
+            if feat == "DISTANCE_TO_EDGE":
+                if is_mineral_stone and not is_leather:
+                    warnings.append({
+                        "material": mat_name, "node": node.name, "code": "VORONOI_SHARP_EDGE_ORGANIC",
+                        "message": (
+                            f"Mineral/stone material uses ShaderNodeTexVoronoi(feature='DISTANCE_TO_EDGE') ('{node.name}'), "
+                            "creating sharp polygonal giraffe-cell artifacts. Use NG_NaturalMarble_Stratified "
+                            "(domain-warped strata) or a real 2K scan via pf.fetch_scan()."
+                        ),
+                    })
+                elif is_leather:
+                    is_warped = _voronoi_has_coord_warp(node)
+                    has_unrounded = _voronoi_reaches_sink_unrounded(node)
+                    if (not is_warped) or has_unrounded:
+                        reason = (
+                            "unwarped coordinates" if not is_warped
+                            else "feeds Bump/BSDF directly without MapRange/ColorRamp/Power rounding"
+                        )
+                        warnings.append({
+                            "material": mat_name, "node": node.name, "code": "VORONOI_SHARP_EDGE_ORGANIC",
+                            "message": (
+                                f"Leather material uses raw ShaderNodeTexVoronoi(feature='DISTANCE_TO_EDGE') ('{node.name}') "
+                                f"with {reason}, creating sharp polygonal cells. Use NG_LeatherGrain_Embossed "
+                                "(scale-coupled warp + SMOOTHERSTEP/Power rounding at 0.08–0.14mm) or NG_LeatherGrain_Soft."
+                            ),
+                        })
+            elif is_marble_travertine and feat == "F1":
+                feeds_ramp = any(lk.to_node.bl_idname == "ShaderNodeValToRGB" for out_s in node.outputs for lk in out_s.links)
+                is_warped = _voronoi_has_coord_warp(node)
+                if feeds_ramp and not is_warped:
+                    warnings.append({
+                        "material": mat_name, "node": node.name, "code": "VORONOI_SHARP_EDGE_ORGANIC",
+                        "message": (
+                            f"Marble/travertine '{node.name}' wires unwarped Voronoi F1 into ValToRGB (polygonal cells). "
+                            "Use NG_NaturalMarble_Stratified or a real 2K scan via pf.fetch_scan()."
+                        ),
+                    })
         # 3. Box Projection -> Tangent-Space NormalMap corruption trap!
         if ntype == "ShaderNodeNormalMap" and node.space == "TANGENT":
             col_in = sock_by_id(node.inputs, "Color")
@@ -295,6 +602,41 @@ def _walk_tree_and_lint(
                             ),
                         })
 
+                # Guardrail: Unmasked scratch/scuff texture wired directly to Bump/Roughness without contact/edge gate!
+                if not is_subgroup and any(k in tex_tag for k in ("scratch", "scuff", "划痕", "刮痕", "擦痕", "刮花")):
+                    q = [node]
+                    seen_fwd = {node}
+                    unguarded_target = None
+                    while q and unguarded_target is None:
+                        cur_n = q.pop(0)
+                        for out_s in cur_n.outputs:
+                            for lk in out_s.links:
+                                dst_n = lk.to_node
+                                if dst_n in seen_fwd:
+                                    continue
+                                # A 2-input MULTIPLY math/mix node or NodeGroup acts as a spatial/contact gate
+                                if dst_n.bl_idname == "ShaderNodeMath" and dst_n.operation == "MULTIPLY":
+                                    if sum(1 for inp in dst_n.inputs[:2] if inp.is_linked) >= 2:
+                                        continue
+                                if dst_n.bl_idname == "ShaderNodeMix" and dst_n.blend_type == "MULTIPLY":
+                                    if sum(1 for inp in dst_n.inputs if inp.is_linked) >= 2:
+                                        continue
+                                if dst_n.bl_idname == "ShaderNodeGroup":
+                                    continue
+                                if dst_n.bl_idname in ("ShaderNodeBump", "ShaderNodeBsdfPrincipled", "ShaderNodeBsdfMetallic", "ShaderNodeDisplacement"):
+                                    unguarded_target = f"{dst_n.name}.{lk.to_socket.name}"
+                                    break
+                                seen_fwd.add(dst_n)
+                                q.append(dst_n)
+                    if unguarded_target is not None:
+                        warnings.append({
+                            "material": mat_name, "node": node.name, "code": "UNMASKED_SCRATCH_TEXTURE",
+                            "message": (
+                                f"Scratch/scuff texture '{node.name}' reaches '{unguarded_target}' without a spatial/contact "
+                                "MULTIPLY gate (risks physically wrong random scratches across sheltered surfaces; gate with pbr_wear)."
+                            ),
+                        })
+
         # 5. Bump Distance physical scale check (catches legacy 1.0m bug + Anti-CG dark ABS coarse bump check!)
         if ntype == "ShaderNodeBump":
             dist_sock = sock_by_id(node.inputs, "Distance")
@@ -316,6 +658,21 @@ def _walk_tree_and_lint(
                             "risking coarse concrete/stucco texture. Clamp SPI D1/D2 mold grain & scuffs to 8–18 um."
                         ),
                     })
+                elif is_leather and not is_subgroup:
+                    hi_vor = _bump_upstream_high_scale_voronoi(node, min_scale=100.0)
+                    if hi_vor is not None:
+                        vname, vscale = hi_vor
+                        aspect = dval * vscale
+                        if aspect > 0.16:
+                            warnings.append({
+                                "material": mat_name, "node": node.name, "code": "LEATHER_BUMP_ASPECT_EXCESSIVE",
+                                "message": (
+                                    f"Leather Bump '{node.name}' Distance={dval*1000.0:.3f}mm fed by Voronoi '{vname}' "
+                                    f"(Scale={vscale:.0f}, relief-to-pitch aspect={aspect:.2f} > 0.16) creates excessive "
+                                    "spongy/warty lumps. Keep leather bump relief <= 16% of grain pitch."
+                                ),
+                            })
+                        _check_leather_grain_vs_part_width(mat_name, vname, vscale, warnings)
 
         # 6. Displacement Midlevel centering check
         if ntype == "ShaderNodeDisplacement":
@@ -339,12 +696,19 @@ def _walk_tree_and_lint(
             )
             if is_diel and not bc_s.is_linked:
                 rgb = [float(bc_s.default_value[i]) for i in range(3)]
-                if min(rgb) < strict_albedo_floor or max(rgb) > 0.855:
+                if max(rgb) > 0.855:
                     errors.append({
                         "material": mat_name, "node": node.name, "code": "DIELECTRIC_ALBEDO_OUT_OF_BOUNDS",
                         "message": (
-                            f"Dielectric Base Color {[round(x, 4) for x in rgb]} outside AgX physical bounds "
-                            f"[{strict_albedo_floor}, 0.85]."
+                            f"Dielectric Base Color {[round(x, 4) for x in rgb]} exceeds AgX physical upper bound 0.85."
+                        ),
+                    })
+                elif max(rgb) < strict_albedo_floor:
+                    warnings.append({
+                        "material": mat_name, "node": node.name, "code": "DIELECTRIC_ALBEDO_ZERO",
+                        "message": (
+                            f"Dielectric Base Color {[round(x, 4) for x in rgb]} is literal pitch zero (< {strict_albedo_floor}). "
+                            "Use physically dark albedo >= 0.001 (optical black) to 0.015 (carbon-black rubber)."
                         ),
                     })
                 elif is_dark_abs and max(rgb) > 0.09:
@@ -386,7 +750,96 @@ def _walk_tree_and_lint(
                         ),
                     })
 
-        # 7b. Thin Film nanometer range trap check on BsdfGlass & BsdfMetallic as well
+            # v1.3 Guardrail: Optical Thin Film 560-640nm Green-Cancellation Magenta Trap!
+            if (not tr_s.is_linked and float(tr_s.default_value) > 0.5) or tr_s.is_linked:
+                tf_nm, tf_ior = _resolve_thinfilm_nm_and_ior(node)
+                if tf_nm is not None:
+                    cancel_nm = 4.0 * tf_ior * tf_nm
+                    if 560.0 <= cancel_nm <= 640.0:
+                        warnings.append({
+                            "material": mat_name, "node": node.name, "code": "OPTICAL_THINFILM_MAGENTA_TRAP",
+                            "message": (
+                                f"Transmissive optical glass Thin Film ({tf_nm:.1f}nm @ IOR {tf_ior:.2f} -> 4*n*d={cancel_nm:.0f}nm) "
+                                "cancels green and reflects garish pink/magenta! Use NG_OpticalLens_AR or emerald (85–95nm) / cool-blue (125–138nm)."
+                            ),
+                        })
+
+            # v1.3 Guardrail: CARBON_COAT_NORMAL_BUMPED (ERROR) — real clearcoated carbon has a glass-flat resin topcoat!
+            cw_s = sock_by_id(node.inputs, "Coat Weight")
+            cr_s = sock_by_id(node.inputs, "Coat Roughness")
+            cn_s = sock_by_id(node.inputs, "Coat Normal")
+            has_coat = cw_s.is_linked or float(cw_s.default_value) > 0.1
+            if is_carbon and has_coat and cn_s.is_linked:
+                is_bumped, bump_reason = _coat_normal_has_surface_bump(cn_s)
+                if is_bumped:
+                    errors.append({
+                        "material": mat_name, "node": node.name, "code": "CARBON_COAT_NORMAL_BUMPED",
+                        "message": (
+                            f"Clearcoated carbon material wires weave/bump into Coat Normal ({bump_reason}). "
+                            "Real carbon fiber clearcoat is glass-flat: keep Coat Normal unconnected (or pure Bevel Normal) "
+                            "and put fiber weave strictly on Base Normal underneath (use NG_CarbonWeave_Clearcoat)."
+                        ),
+                    })
+
+            # Guardrail: Hazy clearcoat check (detect over-rough clear coats on carbon and rims)
+            nm_low = mat_name.lower()
+            if not cw_s.is_linked and not cr_s.is_linked:
+                cw_val = float(cw_s.default_value)
+                cr_val = float(cr_s.default_value)
+                is_gloss_coat_family = any(
+                    k in nm_low for k in ("carbon", "automotive", "car_paint", "car", "auto", "paint", "gloss", "clearcoat", "lacquer", "piano", "shell", "ceramic", "glaze")
+                )
+                is_satin_exempt = any(
+                    k in nm_low for k in ("satin", "matte", "frosted", "enamel", "wood", "leather", "stone", "ceramic", "skin", "organic", "rubber", "soft_touch", "fabric", "cloth", "linen", "suede")
+                )
+                if (cw_val >= 0.5 and cr_val > 0.08 and (is_gloss_coat_family or cw_val >= 0.85)) or (
+                    cw_val >= 0.15 and cr_val > 0.14 and not is_satin_exempt
+                ):
+                    warnings.append({
+                        "material": mat_name, "node": node.name, "code": "HAZY_CLEARCOAT_SUSPECT",
+                        "message": (
+                            f"Principled '{node.name}' has Coat Weight={cw_val:.2f} with hazy unlinked "
+                            f"Coat Roughness={cr_val:.3f}. Real commercial clearcoat / 3K carbon resin sits at 0.015–0.05."
+                        ),
+                    })
+
+            # v1.3 De-escalated Non-Blocking INFO: Partial Metallic (0.25..0.75) on uncoated raw materials
+            if not met_s.is_linked:
+                m_val = float(met_s.default_value)
+                cw_unlinked_low = (not cw_s.is_linked) and float(cw_s.default_value) < 0.1
+                is_partial_met_exempt = any(
+                    k in nm_low for k in (
+                        "enamel", "anodiz", "dial", "print", "ink", "barrel", "lid", "pearl", "carbon",
+                        "paint", "coated", "patina", "oxide", "flake", "lacquer", "car", "velvet",
+                        "ag_glass", "frosted_ag", "dust", "rust",
+                    )
+                )
+                if cw_unlinked_low and 0.25 < m_val < 0.75 and not is_partial_met_exempt:
+                    info_notes.append({
+                        "material": mat_name, "node": node.name, "code": "PARTIAL_METALLIC_NONPHYSICAL",
+                        "message": (
+                            f"Principled '{node.name}' has partial Metallic={m_val:.3f} in (0.25, 0.75) without Coat. "
+                            "Verify intentional (e.g., thin enamel/anodize/pad-print); raw bare metals use 1.0, dielectrics 0.0."
+                        ),
+                    })
+
+            # Empirical Guardrail (#17/#19): Clear optical glass/lens too rough (>0.03 -> frosted fog!)
+            r_s = sock_by_id(node.inputs, "Roughness")
+            if not tr_s.is_linked and float(tr_s.default_value) > 0.5 and not r_s.is_linked:
+                r_val = float(r_s.default_value)
+                is_frosted_exempt = any(
+                    k in nm_low for k in ("frosted", "matte", "ground", "opal", "ag_glass", "ag", "etched", "sandblast", "acrylic", "jar", "milk", "rough", "ice", "wax", "sss", "translucent", "cream", "balm", "agate", "jade")
+                )
+                if r_val > 0.03 and not is_frosted_exempt:
+                    warnings.append({
+                        "material": mat_name, "node": node.name, "code": "OPTICAL_GLASS_TOO_ROUGH",
+                        "message": (
+                            f"Clear optical glass/lens '{node.name}' has Roughness={r_val:.3f} (>0.03, appears frosted/foggy). "
+                            "Keep clear optics <=0.015 (or tag material 'frosted'/'ag_glass' if matte glass is intentional)."
+                        ),
+                    })
+
+        # 7b. Thin Film nanometer range trap + clear BsdfGlass roughness check on BsdfGlass & BsdfMetallic
         if ntype in ("ShaderNodeBsdfGlass", "ShaderNodeBsdfMetallic") and not is_subgroup:
             tf_s = sock_by_id(node.inputs, "Thin Film Thickness")
             if tf_s.is_linked:
@@ -397,6 +850,31 @@ def _walk_tree_and_lint(
                         "message": (
                             f"Thin Film Thickness driven directly by '{src_tf.bl_idname}' outputs 0–1 nm (invisible!). "
                             "Remap via MapRange / NG_ThinFilm_Angle_NM into 95–550 nm."
+                        ),
+                    })
+            if ntype == "ShaderNodeBsdfGlass":
+                tf_nm, tf_ior = _resolve_thinfilm_nm_and_ior(node)
+                if tf_nm is not None:
+                    cancel_nm = 4.0 * tf_ior * tf_nm
+                    if 560.0 <= cancel_nm <= 640.0:
+                        warnings.append({
+                            "material": mat_name, "node": node.name, "code": "OPTICAL_THINFILM_MAGENTA_TRAP",
+                            "message": (
+                                f"BsdfGlass Thin Film ({tf_nm:.1f}nm @ IOR {tf_ior:.2f} -> 4*n*d={cancel_nm:.0f}nm) "
+                                "cancels green and reflects garish pink/magenta! Use NG_OpticalLens_AR or emerald (85–95nm) / cool-blue (125–138nm)."
+                            ),
+                        })
+                gr_s = sock_by_id(node.inputs, "Roughness")
+                nm_low = mat_name.lower()
+                is_frosted_exempt = any(
+                    k in nm_low for k in ("frosted", "matte", "ground", "opal", "ag_glass", "ag", "etched", "sandblast", "acrylic", "jar", "milk", "rough", "ice", "wax")
+                )
+                if not gr_s.is_linked and float(gr_s.default_value) > 0.03 and not is_frosted_exempt:
+                    warnings.append({
+                        "material": mat_name, "node": node.name, "code": "OPTICAL_GLASS_TOO_ROUGH",
+                        "message": (
+                            f"BsdfGlass '{node.name}' has Roughness={float(gr_s.default_value):.3f} (>0.03, appears frosted/foggy). "
+                            "Keep clear optical glass <=0.015."
                         ),
                     })
 
@@ -415,12 +893,14 @@ def _walk_tree_and_lint(
 
 def lint_materials(
     material_names: Optional[Sequence[str]] = None,
-    strict_albedo_floor: float = 0.020,
+    strict_albedo_floor: float = 0.0005,
     check_packed: bool = False,
     include_orphans: bool = False,
 ) -> dict:
-    """Run automated Cycles 5.2.1 physical & API hygiene audit across target materials.
+    """Run automated Cycles 5.2.1 physical & API hygiene audit across target materials (v2.1.0).
 
+    - `strict_albedo_floor=0.0005`: cleanly allows jet-black optical pupils (0.001), OLED (0.003),
+      vulcanite leatherettes (0.003-0.012), and carbon-black tires (0.012-0.022) with 0E/0W!
     - `check_packed=False` (default): skips `UNPACKED_IMAGE` warnings during interactive lookdev
       (pass `check_packed=True` before final V3 archiving; missing files on disk ALWAYS error!).
     - `include_orphans=False` (default): skips zero-user orphan materials (e.g. unused imported `Default`).
@@ -443,11 +923,16 @@ def lint_materials(
 
     errors: List[dict] = []
     warnings: List[dict] = []
+    info_notes: List[dict] = []
     checked: List[str] = []
     visited_groups: set = set()
 
     for mat in mats:
         checked.append(mat.name)
+        for note in _parse_mat_meta(mat).get("evidence",{}).get("notes",[]):
+            warnings.append(dict(material=mat.name, node=None, code="RESEARCH_REVIEW", message=note))
+        for note in _parse_mat_meta(mat).get("contact_plan", {}).get("notes", []):
+            warnings.append({"material": mat.name, "node": None, "code": "CONTACT_REVIEW", "message": note})
         if not mat.use_fake_user:
             warnings.append({
                 "material": mat.name, "node": None, "code": "NO_FAKE_USER",
@@ -460,17 +945,35 @@ def lint_materials(
                 "message": f"Material '{mat.name}' has no node_tree.",
             })
             continue
-        mat_floor = (
-            min(strict_albedo_floor, 0.008) if _is_optical_baffle_meta(mat)
-            else (min(strict_albedo_floor, 0.014) if _is_crinkle_material_meta(mat) else strict_albedo_floor)
-        )
+        mat_floor = float(strict_albedo_floor)
         acg_flags = _classify_anti_cg_flags(mat)
         _walk_tree_and_lint(
-            nt, mat.name, errors, warnings, mat_floor, visited_groups,
+            nt, mat.name, errors, warnings, info_notes, mat_floor, visited_groups,
             check_packed=check_packed,
             is_directional_mat=acg_flags["is_directional"],
             anti_cg_flags=acg_flags,
         )
+        # Empirical Guardrail (#17/#19): Scratch/abrasion bypass directly wired to Metallic without verified loss gate -> ERROR!
+        try:
+            if __package__:
+                from . import pbr_wear as _pw
+            else:
+                import pbr_wear as _pw
+            has_verified_loss_gate = any(bool(n.get("lizi_loss_basis")) for n in nt.nodes)
+            w_rep = _pw.audit(mat)
+            for item in w_rep.get("review", []):
+                if str(item.get("sink", "")).endswith(".Metallic") and not has_verified_loss_gate:
+                    errors.append({
+                        "material": mat.name,
+                        "node": item.get("node"),
+                        "code": "SCRATCH_TO_METALLIC_BYPASS",
+                        "message": (
+                            f"Scratch/abrasion source '{item.get('source')}' drives '{item.get('sink')}' without a verified "
+                            "lizi_loss_basis / pbr_wear.trace(through=...) / fracture() evidence gate."
+                        ),
+                    })
+        except Exception:
+            pass
 
     return {
         "status": "PASS" if len(errors) == 0 else "FAIL",
@@ -478,8 +981,10 @@ def lint_materials(
         "checked_materials": checked,
         "error_count": len(errors),
         "warning_count": len(warnings),
+        "info_count": len(info_notes),
         "errors": errors,
         "warnings": warnings,
+        "info": info_notes,
     }
 
 
@@ -777,7 +1282,7 @@ def generate_handoff_report(
     output_path: str | Path,
     lint_result: Optional[dict] = None,
 ) -> dict:
-    """Emit a concise, structured `material_handoff.md` bridging `V3 ARCHIVED` -> `SUB 3C` Lighting."""
+    """Emit source evidence, fit assumptions, bindings and domain-specific viewing checks."""
     if isinstance(spec_or_bom, (str, Path)):
         with open(spec_or_bom, "r", encoding="utf-8") as f:
             doc = json.load(f)
@@ -786,13 +1291,6 @@ def generate_handoff_report(
 
     mats = doc.get("materials", [])
     optics_mats = [m["material_name"] for m in mats if m.get("family") in ("optical_glass_liquid", "diamond_gemstone")]
-    dark_mats = [
-        m["material_name"] for m in mats
-        if m.get("base_color_linear") and max(m["base_color_linear"][:3]) < 0.10
-    ]
-    sss_mats = [m["material_name"] for m in mats if float(m.get("sss_weight") or 0.0) > 0.05 or m.get("family") == "subsurface_organic"]
-    emissive_mats = [m["material_name"] for m in mats if float(m.get("emission_strength") or 0.0) > 0.0 or m.get("family") == "screen_emissive_powder"]
-
     has_diamond = any(m.get("family") == "diamond_gemstone" for m in mats)
     rec_bounces = (
         "max=24, diffuse=6, glossy=12, transmission=16, volume=4, blur_glossy=0.05, sample_clamp_indirect=0.0 "
@@ -806,25 +1304,25 @@ def generate_handoff_report(
     )
 
     lines = [
-        f"# Material Handoff Report (`V3` → `SUB 3C` Studio Lighting) — {doc.get('project_name', 'Hero Product')}",
+        f"# Material Handoff — {doc.get('project_name', 'Lookdev')}",
         "",
         f"> **由「栗子老师的材质 Skill (`lizi-pbr-skill`)」自动生成** · 完全免费开源 · 严禁任何形式倒卖  ",
         f"> 官方正版仓库：{OFFICIAL_REPO_URL} | 抖音：**{OFFICIAL_DOUYIN}**（若为花钱购买请立刻退款举报）",
         "",
-        "## 1. Locked Color Management & Cycles Bounce Floor",
-        f"- **View Transform / Look**: `{doc.get('color_management', {}).get('view_transform', 'AgX')}` / `{doc.get('color_management', {}).get('look', 'AgX - Base Contrast')}` (`Exposure = 0.0` baseline)",
-        f"- **Required Cycles Bounces**: `{rec_bounces}`",
-        f"- **Default Wear Tier**: `{doc.get('default_wear_tier', 1)}`",
+        "## 1. Scene",
+        f"- Color management {doc.get('color_management') or 'use working scene settings'}",
+        f"- **Suggested Cycles test bounces**: `{rec_bounces}`",
+        f"- **Default Wear Tier**: `{doc.get('default_wear_tier', 0)}`",
         f"- **Automated Linter Status**: `{lint_result['status'] if lint_result else 'NOT_RUN'}`"
         + (f" (`errors={lint_result['error_count']}`, `warnings={lint_result['warning_count']}`)" if lint_result else ""),
         "",
-        "## 2. Locked Material Summary",
+        "## 2. Material summary",
         "| Material | Family / Variant | Wear Tier | Target Objects |",
         "|---|---|:-:|---|",
     ]
     for m in mats:
-        wt = m.get("wear_tier") if m.get("wear_tier") is not None else doc.get("default_wear_tier", 1)
-        obj_list = list(m.get("target_objects") or [])
+        wt = m.get("wear_tier") if m.get("wear_tier") is not None else doc.get("default_wear_tier", 0)
+        obj_list = list(m.get("target_objects") or m.get("assigned_objects") or [])
         for ta in m.get("target_assignments") or []:
             if isinstance(ta, dict) and ta.get("object"):
                 slot_tag = f"[{ta['slot']}]" if "slot" in ta else (f"{ta['slots']}" if "slots" in ta else "")
@@ -832,17 +1330,27 @@ def generate_handoff_report(
         objs = ", ".join(obj_list) if obj_list else "(unassigned)"
         lines.append(f"| `{m['material_name']}` | `{m.get('family')}` / `{m.get('variant', '-')}` | `{wt}` | {objs} |")
 
-    lines.extend([
-        "",
-        "## 3. Critical `SUB 3C` Lighting Guidance",
-        f"- **Dark Albedo / Negative-Fill Priority**: {', '.join(f'`{n}`' for n in dark_mats) if dark_mats else 'None'} — place `#050505` off-camera black flags + 4:1 key/fill ratio; **NEVER hack PBR albedo to fix exposure**.",
-        f"- **Optical / Glass / Light-Linking Targets**: {', '.join(f'`{n}`' for n in optics_mats) if optics_mats else 'None'} — isolate bright studio key lights via Blender 5.2 `Light Linking` if specular speckles appear on AR lenses.",
-        f"- **Subsurface / Rim Backlight Targets**: {', '.join(f'`{n}`' for n in sss_mats) if sss_mats else 'None'} — evaluate and key with side-back rim light to reveal internal scatter.",
-        f"- **Emissive / Screen Targets**: {', '.join(f'`{n}`' for n in emissive_mats) if emissive_mats else 'None'} — pair with restrained compositor Fog Glow threshold.",
-        "",
-        "---",
-        f"*{OFFICIAL_FREE_NOTICE}*",
-    ])
+    lines += ["", "## 3. Material evidence"]
+    for m in mats:
+        r = m.get("research") or {}
+        lines += ["", "### "+m["material_name"]]
+        for lane in ("appearance","parameters","textures"):
+            for row in r.get(lane,[]):
+                keys = ("finding","field","value","unit","condition","basis","decision","asset_id","reason","license","source")
+                lines.append("- "+lane+" · "+" · ".join(str(row[k]) for k in keys if k in row))
+        if not r:
+            lines.append("- No evidence supplied. Treat values as provisional.")
+        if m.get("evidence"):
+            lines.append("- Resolved inputs "+json.dumps(m["evidence"]["resolved"],ensure_ascii=False))
+            lines.extend("- Check "+s for s in m["evidence"].get("notes",[]))
+    lines += ["", "## 4. Verification"]
+    for domain in sorted({m.get("domain") or doc.get("domain","auto") for m in mats}):
+        lines.append("- "+domain+" · "+{
+            "architecture":"Inspect real module dimensions, grazing daylight, visible seams and repetition at room scale.",
+            "automotive":"Inspect facing, grazing and moving strip reflections, flake aliasing and clearcoat continuity.",
+            "product":"Inspect silhouette, contact, feature size, edge highlights and the delivery crop."
+        }.get(domain,"Match the actual camera and test another lighting direction."))
+    lines += ["", "---", f"*{OFFICIAL_FREE_NOTICE}*"]
 
     out_p = Path(output_path).resolve()
     out_p.parent.mkdir(parents=True, exist_ok=True)

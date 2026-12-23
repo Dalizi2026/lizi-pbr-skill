@@ -161,9 +161,9 @@ def get_enabled_socket(sockets: Any, name: str) -> Any:
     raise KeyError(f"Enabled socket '{name}' not found.")
 
 
-def ensure_material(name: str, clear: bool = True) -> Any:
+def ensure_material(name: str, clear: bool = True, *, new_version: bool = False) -> Any:
     """Get or create a Blender 5.2.1 Material WITHOUT touching deprecated `mat.use_nodes`."""
-    mat = bpy.data.materials.get(name)
+    mat = None if new_version else bpy.data.materials.get(name)
     if mat is None:
         mat = bpy.data.materials.new(name=name)
     mat.use_fake_user = True
@@ -202,10 +202,11 @@ def add_node(
     parent: Any = None,
 ) -> Any:
     """Create a ShaderNode at `(x, y)` with optional label and parent NodeFrame."""
-    if bl_idname in ("ShaderNodeBsdfGlossy", "ShaderNodeShaderToRGB"):
+    if bl_idname in ("ShaderNodeBsdfGlossy", "ShaderNodeShaderToRGB", "ShaderNodeMixRGB"):
         raise ValueError(
             f"Forbidden Cycles 5.2.1 node '{bl_idname}': "
             "BsdfGlossy was removed (use ShaderNodeBsdfAnisotropic/BsdfMetallic); "
+            "MixRGB was removed (use ShaderNodeMix + add_mix()); "
             "ShaderToRGB is broken in Cycles."
         )
     node = node_tree.nodes.new(bl_idname)
@@ -308,7 +309,7 @@ def add_bump(
     n = add_node(node_tree, "ShaderNodeBump", loc=loc, label=label, parent=parent)
     n.invert = bool(invert)
     sock_by_id(n.inputs, "Strength").default_value = float(strength)
-    sock_by_id(n.inputs, "Distance").default_value = float(distance_m)
+    sock_by_id(n.inputs, "Distance").default_value = float(distance_m) / bpy.context.scene.unit_settings.scale_length
     sock_by_id(n.inputs, "Filter Width").default_value = float(filter_width)
     return n
 
@@ -472,6 +473,7 @@ def resolve_polyhaven_pbr_set(
     prefer_ext: str = "jpg",
     asset_root: Optional[Path] = None,
     cache_dir_override: Optional[Path | str] = None,
+    offline: bool = False,
 ) -> Optional[dict]:
     """Resolve an on-demand Poly Haven CC0 photogrammetry PBR set via `fetch_cc0_assets.py`
     (with resilient offline local `assets/textures/cache/<id>/meta.json` fallback).
@@ -506,11 +508,16 @@ def resolve_polyhaven_pbr_set(
             doc = json.loads(mpath.read_text(encoding="utf-8"))
         except Exception:
             return None
+        if doc.get("asset_id") not in (None,aid):
+            return None
         maps = doc.get("maps") if isinstance(doc.get("maps"), dict) else {}
         out: dict = {
+            "requested_res": doc.get("requested_res",doc.get("res")),
+            "actual_res": (maps.get("albedo") or {}).get("res"),
             "asset_id": str(doc.get("asset_id") or aid),
             "cache_dir": str(cdir.resolve()),
             "tile_size_m": doc.get("tile_size_m", 0.5),
+            "tile_size_xy_m": doc.get("tile_size_xy_m"),
             "normal_convention": doc.get("normal_convention", "OPENGL"),
             "license": doc.get("license", "CC0"),
             "source_url": doc.get("source_url", ""),
@@ -524,25 +531,26 @@ def resolve_polyhaven_pbr_set(
 
     # Attempt clean import of fetch_cc0_assets (supports both package and standalone sys.path import)
     fetch_fn = None
-    auto_fn = None
     try:
         from . import fetch_cc0_assets as _fca  # type: ignore
         fetch_fn = getattr(_fca, "fetch_polyhaven_pbr_set", None)
-        auto_fn = getattr(_fca, "auto_fetch_material_textures", None)
     except Exception:
         try:
             import fetch_cc0_assets as _fca  # type: ignore
             fetch_fn = getattr(_fca, "fetch_polyhaven_pbr_set", None)
-            auto_fn = getattr(_fca, "auto_fetch_material_textures", None)
         except Exception:
             pass
 
     raw_res: Optional[dict] = None
     if polyhaven_texture_id:
         aid = str(polyhaven_texture_id).strip()
-        # Instant offline cache hit check when custom cache_dir_override or already-cached meta.json exists
+        if not aid or any(not (ch.isalnum() or ch in "_-") for ch in aid):
+            raise ValueError("Invalid Poly Haven asset identifier")
         local_hit = _read_local_cache_meta(aid)
-        if local_hit is not None and cache_dir_override is not None:
+        if offline:
+            raw_res = local_hit
+        elif (local_hit and cache_dir_override is not None and local_hit.get("requested_res")==res
+              and local_hit.get("albedo") and Path(local_hit["albedo"]).is_file()):
             raw_res = local_hit
         elif fetch_fn is not None:
             try:
@@ -558,17 +566,7 @@ def resolve_polyhaven_pbr_set(
         else:
             raw_res = local_hit
     elif polyhaven_search:
-        q = str(polyhaven_search).strip()
-        if auto_fn is not None:
-            try:
-                raw_res = auto_fn(query=q, res=str(res), out_dir=cache_dir_override, verbose=False)
-            except TypeError:
-                try:
-                    raw_res = auto_fn(query=q, res=str(res))
-                except Exception:
-                    raw_res = None
-            except Exception:
-                raw_res = None
+        raise ValueError("Review texture candidates first with pbr_skill.py fetch-scan <query> --no-download, then set polyhaven_texture_id.")
 
     if not isinstance(raw_res, dict):
         return None
@@ -601,6 +599,8 @@ def resolve_polyhaven_pbr_set(
         "roughness": _existing_path(raw_res.get("roughness") or raw_res.get("rough"), base_d),
         "displacement": _existing_path(raw_res.get("displacement") or raw_res.get("height"), base_d),
         "tile_size_m": round(tile_m, 5),
+        "tile_size_xy_m": raw_res.get("tile_size_xy_m"),
+        "actual_res": raw_res.get("actual_res"),
         "normal_convention": str(raw_res.get("normal_convention", "OPENGL")).upper(),
         "license": str(raw_res.get("license", "CC0")),
         "source_url": str(raw_res.get("source_url", "")),
@@ -655,7 +655,7 @@ def load_image_datablock(
 
 def configure_cycles_engine(
     scene: Any = None,
-    samples: int = 64,
+    samples: int = 112,
     device: str = "GPU",
     view_transform: str = "AgX",
     look: str = "AgX - Base Contrast",
@@ -665,10 +665,10 @@ def configure_cycles_engine(
     """Configure Cycles 5.2.1 LTS with RTX/OptiX preference, AgX color management, and optical bounces.
 
     `optical_tier`:
-    - `'standard'`: max=12, diffuse=4, glossy=8, transmission=12, transparent=12, volume=2
-    - `'optics_glass'`: max=16, diffuse=6, glossy=12, transmission=16, transparent=16, volume=4
+    - `'standard'`: max=12, diffuse=4, glossy=8, transmission=12, transparent=12, volume=2, blur_glossy=0.25
+    - `'optics_glass'`: max=16, diffuse=6, glossy=12, transmission=16, transparent=16, volume=4, blur_glossy=0.25
     - `'diamond_caustics'`: max=24, diffuse=6, glossy=14, transmission=24, transparent=16, volume=4,
-      caustics_reflective=True, caustics_refractive=True, filter_glossy=0.25, sample_clamp_indirect=0.0
+      caustics_reflective=True, caustics_refractive=True, blur_glossy=0.05, sample_clamp_indirect=28.0
     """
     scene = scene or bpy.context.scene
     scene.render.engine = "CYCLES"
@@ -732,9 +732,9 @@ def configure_cycles_engine(
         c.volume_bounces = 4
         c.caustics_reflective = True
         c.caustics_refractive = True
-        c.blur_glossy = 0.25
+        c.blur_glossy = 0.05
         c.sample_clamp_direct = 0.0
-        c.sample_clamp_indirect = 0.0
+        c.sample_clamp_indirect = 28.0
     elif tier == "optics_glass":
         c.max_bounces = 16
         c.diffuse_bounces = 6
@@ -744,6 +744,7 @@ def configure_cycles_engine(
         c.volume_bounces = 4
         c.caustics_reflective = True
         c.caustics_refractive = True
+        c.blur_glossy = 0.25
         c.sample_clamp_direct = 0.0
         c.sample_clamp_indirect = 10.0
     else:
@@ -753,6 +754,7 @@ def configure_cycles_engine(
         c.transmission_bounces = 12
         c.transparent_max_bounces = 12
         c.volume_bounces = 2
+        c.blur_glossy = 0.25
         c.sample_clamp_direct = 0.0
         c.sample_clamp_indirect = 10.0
 
@@ -773,6 +775,8 @@ def configure_cycles_engine(
         "backend": chosen_backend,
         "samples": c.samples,
         "optical_tier": tier,
+        "blur_glossy": float(c.blur_glossy),
+        "sample_clamp_indirect": float(c.sample_clamp_indirect),
         "view_transform": vs.view_transform,
         "look": vs.look,
         "exposure": vs.exposure,
@@ -1018,7 +1022,8 @@ def add_wear_proximity_attribute(
         )
 
     safe_attr = str(attr_name).strip() or "wear_prox"
-    max_d = max(0.0005, float(max_dist_m))
+    max_d = max(1e-7, float(max_dist_m))
+    unit_m = bpy.context.scene.unit_settings.scale_length
 
     # Sparse mesh check: POINT-domain proximity interpolates coarsely across sparse CAD N-gon faces!
     sparse_mesh_warning = None
@@ -1030,7 +1035,7 @@ def add_wear_proximity_attribute(
         elens = []
         for idx in range(0, n_edges, step):
             e = me.edges[idx]
-            elens.append((verts[e.vertices[0]].co - verts[e.vertices[1]].co).length)
+            elens.append((verts[e.vertices[0]].co - verts[e.vertices[1]].co).length * unit_m)
         if elens:
             elens.sort()
             p90_elen = elens[min(len(elens) - 1, int(len(elens) * 0.9))]
@@ -1081,7 +1086,7 @@ def add_wear_proximity_attribute(
     mr.interpolation_type = "SMOOTHERSTEP"
     mr.clamp = True
     sock_by_id(mr.inputs, "From Min").default_value = 0.0
-    sock_by_id(mr.inputs, "From Max").default_value = max_d
+    sock_by_id(mr.inputs, "From Max").default_value = max_d / unit_m
     sock_by_id(mr.inputs, "To Min").default_value = 1.0
     sock_by_id(mr.inputs, "To Max").default_value = 0.0
     ng.links.new(sock_by_id(prox.outputs, "Distance"), sock_by_id(mr.inputs, "Value"))
@@ -1247,10 +1252,11 @@ def auto_fix_uv_real_world_scale(
     mode: str = "auto",
     uv_layer_name: str = "PBR_AutoUV",
     axis_override: Optional[str | Sequence[float]] = None,
+    *, replace_uv: bool = False,
 ) -> dict:
     """Non-destructive headless-safe real-world-scale (`1.0 UV unit = 1.0 real meter`) UV solver.
 
-    Creates or updates a dedicated UV layer (`uv_layer_name`, default `'PBR_AutoUV'`) while leaving
+    Creates a dedicated UV layer (`uv_layer_name`, default `'PBR_AutoUV'`) while leaving
     the user's original active/render UV map 100% untouched!
 
     Modes:
@@ -1277,6 +1283,20 @@ def auto_fix_uv_real_world_scale(
         raise ValueError(f"Unknown auto_fix_uv_real_world_scale mode '{mode}'. Valid: 'auto', 'cylinder', 'box_pca', 'smart'.")
 
     me = obj.data
+    if not isinstance(replace_uv, bool) or not uv_layer_name or len(uv_layer_name.encode("utf-8")) > 63:
+        raise ValueError("Use a named UV map up to 63 UTF-8 bytes and a boolean replace_uv flag")
+    if me.users > 1 or me.library or obj.library or obj.mode != "OBJECT":
+        raise ValueError("Use a local, single-user mesh copy in object mode for UV generation")
+    if not replace_uv:
+        candidate = uv_layer_name
+        suffix = 0
+        while candidate in me.attributes or candidate in me.uv_layers:
+            suffix += 1
+            stem = uv_layer_name.encode('utf-8')[:53].decode('utf-8',errors='ignore')
+            candidate = f"{stem}_{suffix:02d}"
+        uv_layer_name = candidate
+    elif uv_layer_name in me.attributes and uv_layer_name not in me.uv_layers:
+        raise ValueError("Name used by a non-UV attribute")
     n_polys = len(me.polygons)
     if n_polys == 0 or len(me.vertices) == 0:
         return {
@@ -1296,7 +1316,7 @@ def auto_fix_uv_real_world_scale(
     sx = max(1e-6, abs(float(w_scale.x)))
     sy = max(1e-6, abs(float(w_scale.y)))
     sz = max(1e-6, abs(float(w_scale.z)))
-    scale_xyz = (sx, sy, sz)
+    sx, sy, sz = scale_xyz = tuple(v * bpy.context.scene.unit_settings.scale_length for v in (sx, sy, sz))
 
     stretch_before = _measure_uv_layer_stretch_p90(me, me.uv_layers.active, scale_xyz) if len(me.uv_layers) > 0 else 0.0
 

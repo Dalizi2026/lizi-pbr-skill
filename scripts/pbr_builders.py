@@ -1,10 +1,7 @@
 """Parameterized 3-Tier Modular Composite PBR Material Builders for Blender 5.2.1 LTS Cycles.
 
-Covers ALL 12 Commercial Material Recipe Families with 4 User-Selectable Wear Tiers:
-  - wear_tier = 0 (`pristine`):        Zero scratches/dirt; pure optics + subtle micro manufacturing tolerance
-  - wear_tier = 1 (`studio_handling`): Grazing-angle fingerprints/smudges + ultra-faint seam micro-dust
-  - wear_tier = 2 (`authentic_used`):  Visible edge wear/polish + inward micro-scratches + moderate crevice dust
-  - wear_tier = 3 (`heavy_weathered`): 3-scale edge paint chipping exposing underlayer + inward bump step + heavy gravity dust
+Contact mode defaults to new product surfaces. Local wear strength is selected
+by tier and contact evidence. Set wear_mode="legacy" to replay v1.3 defect stacks.
 
 3-Tier Texture Priority:
   1. `assets/textures/custom/<slot>.*` (or user `custom_texture_dir`)
@@ -76,6 +73,22 @@ except ImportError:
     )
 
 
+if __package__:
+    from . import pbr_contact
+else:
+    import pbr_contact
+
+
+def _normalize_evidence(mat_spec: dict) -> tuple[dict, dict]:
+    """Lightweight evidence passthrough."""
+    spec = dict(mat_spec)
+    ev = {
+        "notes": [],
+        "sources": list(spec.get("research_sources") or []),
+    }
+    return spec, ev
+
+
 WEAR_TIERS: Dict[int, str] = {
     0: "pristine",
     1: "studio_handling",
@@ -84,6 +97,7 @@ WEAR_TIERS: Dict[int, str] = {
 }
 
 MATERIAL_FAMILIES: Tuple[str, ...] = (
+    "surface",
     "precision_metal",
     "automotive_paint",
     "electronics_backplate",
@@ -278,6 +292,13 @@ def _resolve_coord_mode(
 
     target_objs = _collect_target_mesh_objects(spec)
     auto_uv_reports: List[dict] = []
+    # All bound meshes must use the same layer name, including when one already has a user-authored layer.
+    if not spec.get("replace_uv") and raw_mode not in ("UV","OBJECT_BOX"):
+        taken = {uv.name for obj in target_objs for uv in obj.data.uv_layers}
+        stem, index = uv_layer_name, 0
+        while uv_layer_name in taken:
+            index += 1
+            uv_layer_name = f"{stem[:50]}_{index:02d}"
 
     if raw_mode == "AUTO_UV_METRIC":
         for obj in target_objs:
@@ -287,6 +308,7 @@ def _resolve_coord_mode(
                     mode=auto_uv_mode,
                     uv_layer_name=uv_layer_name,
                     axis_override=auto_uv_axis,
+                    replace_uv=bool(spec.get("replace_uv")),
                 )
             )
         return "AUTO_UV_METRIC", uv_layer_name, auto_uv_reports
@@ -312,6 +334,7 @@ def _resolve_coord_mode(
                     mode=auto_uv_mode,
                     uv_layer_name=uv_layer_name,
                     axis_override=auto_uv_axis,
+                    replace_uv=bool(spec.get("replace_uv")),
                 )
             )
         return "AUTO_UV_METRIC", uv_layer_name, auto_uv_reports
@@ -450,6 +473,8 @@ def _resolve_scratch_profile(
         return "metal_linear" if is_conductor else "plastic_scuff"
 
     # 4. Metals & painted industrial chassis -> sharp concave linear scrapes + micro-dents + grime
+    if family == "surface" and not is_conductor:
+        return "none"  # Unknown surface response. Require a supported finish for procedural wear.
     if family == "precision_metal" or is_conductor:
         return "metal_linear"
     if float(cfg.get("underlayer_metallic", 0.0)) >= 0.5 and coat_weight <= 0.15 and "foil" not in variant:
@@ -533,6 +558,7 @@ def _add_coord_hub(
     part_size_m: float,
     frame: Any,
     uv_layer_name: str = "PBR_AutoUV",
+    mapping_space: str = "object", random_offset: bool = False,
 ) -> Tuple[Any, Any, Any, Any]:
     """Build L0 coordinate hub returning `(main_vec_sock, obj_vec_sock, uv_vec_sock, gen_vec_sock)`."""
     tc = add_node(nt, "ShaderNodeTexCoord", (-1750, 120), "TexCoord", parent=frame)
@@ -550,8 +576,13 @@ def _add_coord_hub(
     nt.links.new(sock_by_id(rand_add.outputs, "Value"), sock_by_id(rand_vec.inputs, "Y"))
 
     obj_map = add_node(nt, "ShaderNodeMapping", (-1360, 180), "Object_Mapping", parent=frame)
-    nt.links.new(sock_by_id(tc.outputs, "Object"), sock_by_id(obj_map.inputs, "Vector"))
-    nt.links.new(sock_by_id(rand_vec.outputs, "Vector"), sock_by_id(obj_map.inputs, "Location"))
+    if mapping_space not in ("object","world"):
+        raise ValueError("mapping_space must be object or world")
+    source = sock_by_id(geom.outputs, "Position") if mapping_space == "world" else sock_by_id(tc.outputs, "Object")
+    nt.links.new(source, sock_by_id(obj_map.inputs, "Vector"))
+    sock_by_id(obj_map.inputs, "Scale").default_value = (bpy.context.scene.unit_settings.scale_length,) * 3
+    if random_offset:
+        nt.links.new(sock_by_id(rand_vec.outputs, "Vector"), sock_by_id(obj_map.inputs, "Location"))
 
     uv_map = add_node(nt, "ShaderNodeMapping", (-1360, -40), "UV_Mapping", parent=frame)
     if coord_mode == "AUTO_UV_METRIC":
@@ -746,6 +777,8 @@ def _assign_material(mat: bpy.types.Material, spec: dict) -> List[str]:
     def _assign_one(obj: bpy.types.Object, slots_list: List[int]) -> None:
         if slots_list:
             for s_idx in slots_list:
+                if int(s_idx)<0:
+                    raise ValueError("Material slot indices are nonnegative")
                 idx_i = int(s_idx)
                 while len(obj.data.materials) <= idx_i:
                     obj.data.materials.append(None)
@@ -958,7 +991,9 @@ def _family_defaults(family: str, variant: str) -> dict:
 
     elif family == "optical_glass_liquid":
         d.update(is_conductor=False, base_color_linear=(0.99, 0.99, 0.99), roughness=0.01, ior=1.52, transmission_weight=1.0)
-        if "liquid_water" in variant:
+        if variant in {"pmma","acrylic"}:
+            d.update(ior=1.49, specular_ior_level=.50)
+        elif "liquid_water" in variant:
             d.update(ior=1.333, roughness=0.0, volume_absorption_linear=(0.92, 0.97, 0.98), volume_density=1.2)
         elif "liquid_amber" in variant:
             d.update(ior=1.355, roughness=0.0, volume_absorption_linear=(0.82, 0.36, 0.06), volume_density=18.0)
@@ -966,7 +1001,7 @@ def _family_defaults(family: str, variant: str) -> dict:
             d.update(ior=1.52, roughness=0.015, volume_absorption_linear=(0.45, 0.72, 0.50), volume_density=12.0)
         elif "frosted" in variant:
             d.update(roughness=0.32, coat_weight=1.0, coat_roughness=0.02)
-        elif any(k in variant for k in ("sapphire", "watch_glass", "watch_crystal", "crystal")):
+        elif "sapphire" in variant:
             # Restrained horology sapphire AR (102-118 nm @ IOR 1.38 -> whisper-subtle navy glint, ZERO neon purple!)
             d.update(ior=1.77, roughness=0.004, thin_film_thickness_nm=108.0, thin_film_ior=1.38)
         elif "ar_camera" in variant:
@@ -1056,14 +1091,25 @@ def _family_defaults(family: str, variant: str) -> dict:
             d.update(base_color_linear=(0.022, 0.024, 0.028), roughness=0.08, coat_weight=1.0, coat_roughness=0.015, emission_strength=0.0)
 
     elif family == "architecture_mineral_wood":
-        if "mineral" in variant or "ore" in variant:
+        if variant in {"mineral","ore","mineral_ore","mineral_vein","ore_veins"} or variant.startswith(("ore_", "mineral_vein_")):
             d.update(base_color_linear=(0.038, 0.040, 0.044), roughness=0.58, diffuse_roughness=0.45, underlayer_color_linear=(0.58, 0.54, 0.46), underlayer_metallic=1.0, underlayer_roughness=0.24)
         elif "plywood_edge" in variant or "ply_edge" in variant:
             d.update(base_color_linear=(0.24, 0.14, 0.075), roughness=0.48, diffuse_roughness=0.35, coat_weight=0.08, coat_roughness=0.28)
         elif "plywood" in variant or "wood" in variant or "walnut" in variant or "oak" in variant or "birch" in variant:
             d.update(base_color_linear=(0.22, 0.11, 0.052), roughness=0.36, coat_weight=0.32, coat_roughness=0.12)
-        else:  # stoneware / wabi-sabi ceramic / stucco (v1.3: bright warm buff-cream Shigaraki clay, never muddy brown!)
+        elif any(t in variant for t in ("stoneware", "wabi", "pottery", "unglazed")):
             d.update(base_color_linear=(0.52, 0.46, 0.38), roughness=0.82, diffuse_roughness=0.76, specular_ior_level=0.26)
+        else:
+            # Starting hypotheses only. A scan or explicit finish can replace these.
+            d.update(base_color_linear=(.32,.31,.29), roughness=.66, diffuse_roughness=.23)
+            if any(t in variant for t in ("plaster","stucco","limewash")):
+                d.update(base_color_linear=(.62,.60,.56), roughness=.76)
+            elif "brick" in variant:
+                d.update(base_color_linear=(.31,.125,.07), roughness=.71)
+            elif any(t in variant for t in ("polished","glazed","honed")):
+                d.update(roughness=.32 if "honed" in variant else .16, diffuse_roughness=.04)
+    elif family == "surface":
+        d.update(roughness=.45, roughness_delta=0., specular_ior_level=.5)
 
     elif family == "stylized_commercial_pbr":
         d.update(base_color_linear=(0.68, 0.32, 0.42), roughness=0.36, diffuse_roughness=0.25)
@@ -1913,15 +1959,63 @@ def _build_wabi_sabi_stoneware_nodes(
 # Master Parameterized Builder (`build_material_from_spec`)
 # ---------------------------------------------------------------------------
 
+def _blend_scan_offsets(nt, coord, parent, tile_width_m):
+    """For non-directional seamless scans. Share phase masks across all PBR channels."""
+    masks = []
+    for i, (low,high) in enumerate(((.45,.54),(.50,.59))):
+        noise=add_node(nt,"ShaderNodeTexNoise",(-1380,-620-i*360),f"Scan_Phase_{i}",parent=parent)
+        noise.noise_dimensions="3D"
+        noise.inputs["Scale"].default_value=(1.23 if i==0 else 1.71)/tile_width_m
+        noise.inputs["Detail"].default_value=2.
+        nt.links.new(coord,noise.inputs["Vector"])
+        band=add_map_range(nt,low,high,0.,1.,"SMOOTHERSTEP",True,
+                           (-1120,-620-i*360),f"Scan_Blend_{i}",parent=parent)
+        nt.links.new(noise.outputs["Fac"],band.inputs["Value"])
+        masks.append(band.outputs["Result"])
+    bases={"Albedo_Map","Tex_surface_roughness_var","TexN_user_normal","Tex_displacement_height"}
+    layers=[n for n in nt.nodes if n.label in bases and n.type=="TEX_IMAGE"]
+    for j,tex in enumerate(layers):
+        old=tex.outputs["Color"]
+        dest=[link.to_socket for link in old.links]
+        vec=tex.inputs["Vector"].links[0].from_socket
+        y=-1420-j*800
+        for i,offset in enumerate(((.367,.581,0),(.742,.316,0))):
+            move=add_node(nt,"ShaderNodeVectorMath",(-1000,y-i*370),f"Offset_{i}_{tex.label}",parent=parent)
+            move.operation="ADD"
+            move.inputs[1].default_value=offset
+            nt.links.new(vec,move.inputs[0])
+            sample=add_node(nt,"ShaderNodeTexImage",(-740,y-i*370),f"Sample_{i}_{tex.label}",parent=parent)
+            sample.image=tex.image
+            sample.interpolation=tex.interpolation
+            nt.links.new(move.outputs["Vector"],sample.inputs["Vector"])
+            mix=add_mix(nt,"RGBA","MIX",loc=(-370+i*250,y-i*270),label=f"Blend_{i}_{tex.label}",parent=parent)
+            fac,a,b,r=mix_sockets(mix)
+            nt.links.new(masks[i],fac)
+            nt.links.new(old,a)
+            nt.links.new(sample.outputs["Color"],b)
+            old=r
+        for socket in dest:
+            nt.links.new(old,socket)
+    return [n.label for n in layers]
+
+
 def build_material_from_spec(
     mat_spec: dict,
-    default_wear_tier: int = 1,
+    default_wear_tier: int = 0,
     custom_texture_dir: Optional[str] = None,
     assign_to_objects: bool = True,
 ) -> dict:
     """Build a complete, artist-framed Blender 5.2.1 Cycles material from a structured spec dict."""
+    if "process" in mat_spec:
+        raise ValueError(
+            "Legacy 'process' specs are not supported in lizi-pbr-skill; "
+            "use native Cycles nodes, pbr_skill.apply_factory_micro(), or family specs."
+        )
+    mat_spec, evidence = _normalize_evidence(mat_spec)
+    mat_spec["_evidence"] = evidence
+    unit_m = float(bpy.context.scene.unit_settings.scale_length)
     mat_name = mat_spec["material_name"]
-    family = mat_spec.get("family", "precision_metal")
+    family = mat_spec.get("family", "surface")
     if family not in MATERIAL_FAMILIES:
         raise ValueError(f"Unknown material family '{family}'. Valid: {MATERIAL_FAMILIES}")
     variant = str(mat_spec.get("variant") or "").lower()
@@ -1950,13 +2044,23 @@ def build_material_from_spec(
     ph_res = str(mat_spec.get("polyhaven_res") or tex_cfg.get("polyhaven_res") or fparams.get("polyhaven_res") or "2k")
     ph_cache_override = mat_spec.get("polyhaven_cache_dir") or tex_cfg.get("polyhaven_cache_dir") or fparams.get("polyhaven_cache_dir")
     ph_info: Optional[dict] = None
-    if ph_id or ph_search:
+    if ph_search and not ph_id:
+        raise ValueError("Review candidate previews and set polyhaven_texture_id before building "+mat_name)
+    if ph_id:
         ph_info = resolve_polyhaven_pbr_set(
             polyhaven_texture_id=str(ph_id) if ph_id else None,
             polyhaven_search=str(ph_search) if ph_search else None,
             res=ph_res,
             cache_dir_override=ph_cache_override,
+            offline=bool(mat_spec.get("offline")) or (mat_spec.get("research") or {}).get("mode")=="offline",
         )
+        if ph_info and ph_info.get("actual_res") and ph_info["actual_res"]!=ph_res:
+            evidence["notes"].append(f"Requested {ph_res}, actual albedo resolution {ph_info['actual_res']}")
+        if not ph_info or ph_info.get("asset_id") != ph_id or not ph_info.get("albedo"):
+            raise FileNotFoundError(f"Missing pinned base set {ph_id}. Check cache or specify a procedural alternative.")
+        for ch in ("normal", "roughness"):
+            if not ph_info.get(ch) and not tex_cfg.get(ch):
+                evidence["notes"].append("Missing "+ch+" for "+str(ph_id))
         if ph_info:
             if ph_info.get("albedo") and not tex_cfg.get("albedo"):
                 tex_cfg["albedo"] = ph_info["albedo"]
@@ -1977,8 +2081,34 @@ def build_material_from_spec(
         or fparams.get("tile_size_m")
         or (ph_info.get("tile_size_m") if ph_info else None)
     )
-    user_tile_size_m = max(0.005, float(user_tile_size_m_raw)) if user_tile_size_m_raw is not None else None
+    user_tile_size_m = float(user_tile_size_m_raw) if user_tile_size_m_raw is not None else None
+    if user_tile_size_m is not None and (not math.isfinite(user_tile_size_m) or user_tile_size_m < .0005):
+        raise ValueError("Check tile width (m). Below 0.5 mm use a microstructure layer.")
+    tile_xy = mat_spec.get("tile_size_xy_m") or tex_cfg.get("tile_size_xy_m")
+    if not tile_xy and ph_info and not any(d.get("tile_size_m") for d in (mat_spec,tex_cfg,fparams)):
+        tile_xy = ph_info.get("tile_size_xy_m")
+    if tile_xy:
+        if len(tile_xy)!=2 or any(not math.isfinite(float(v)) or float(v)<.0005 for v in tile_xy):
+            raise ValueError("tile_size_xy_m requires two positive lengths >= 0.0005 m")
+        tile_xy = list(map(float,tile_xy))
+        user_tile_size_m = tile_xy[0]
+        if tile_xy[0] != tile_xy[1] and str(mat_spec.get("coord_mode","AUTO")).upper()=="AUTO":
+            mat_spec["coord_mode"]="AUTO_UV_METRIC"
+    for channel in ("albedo","normal","roughness","gloss","height","displacement"):
+        if tex_cfg.get(channel) and not Path(str(tex_cfg[channel])).is_file():
+            raise FileNotFoundError(f"{mat_name} missing {channel} file {tex_cfg[channel]}")
     has_photogrammetry_albedo = bool(tex_cfg.get("albedo") and Path(str(tex_cfg["albedo"])).is_file())
+    # Anchor a scan's colour without flattening the measured relief or gloss.
+    pigment_mix = float(fparams.get("scan_pigment_mix", 0.0))
+    if not 0.0 <= pigment_mix <= 1.0:
+        raise ValueError("scan_pigment_mix must be in [0,1]")
+    if pigment_mix:
+        if not has_photogrammetry_albedo:
+            raise ValueError("scan_pigment_mix needs a resolved albedo scan")
+        if sum(fparams.get("scan_pigment_"+key) is not None for key in ("linear", "srgb")) != 1:
+            raise ValueError("Choose one of scan_pigment_linear or scan_pigment_srgb as the colour anchor")
+        pigment = parse_linear_rgb(linear_val=fparams.get("scan_pigment_linear"),
+                                   srgb_val=fparams.get("scan_pigment_srgb"), default=(.18,.18,.18))
     has_photogrammetry_normal = bool(tex_cfg.get("normal") and Path(str(tex_cfg["normal"])).is_file())
     has_photogrammetry_rough = bool(
         (tex_cfg.get("roughness") and Path(str(tex_cfg["roughness"])).is_file())
@@ -1989,15 +2119,44 @@ def build_material_from_spec(
         for k in ("base_color_linear", "base_color_srgb", "albedo_tint_linear", "albedo_tint_srgb")
     )
 
-    part_size_m = float(cfg.get("part_size_m") or 0.15)
+    targets = _collect_target_mesh_objects(mat_spec)
+    if assign_to_objects:
+        expected = set(mat_spec.get("target_objects") or [])
+        expected.update(e.get("object") for e in mat_spec.get("target_assignments") or [] if isinstance(e,dict))
+        missing = expected.difference(o.name for o in targets)
+        if missing:
+            raise ValueError(f"Missing target mesh(es) for {mat_name}: {missing}")
+        for o in targets:
+            if len(o.material_slots)>1 and o.name in (mat_spec.get("target_objects") or []) and not mat_spec.get("target_slots"):
+                evidence["notes"].append(f"{o.name} has multiple slots. Only slot 0 will change.")
+        if not mat_spec.get("allow_shared_mesh") and any(obj.data.users > 1 for obj in targets):
+            raise ValueError("Shared mesh. Isolate selected data on a copy or explicitly allow_shared_mesh to modify all instances.")
+    inferred_span = max((max(o.dimensions)*unit_m for o in targets),default=0)
+    part_size_m = float(cfg.get("part_size_m") or inferred_span or .15)
+    if not inferred_span and not cfg.get("part_size_m"):
+        evidence["notes"].append("Unbound material preview uses assumed size 0.15 m")
+    mat_spec["_span_m"] = part_size_m
     metrics = derive_scale_metrics(part_size_m)
     wear_tier = int(mat_spec["wear_tier"]) if mat_spec.get("wear_tier") is not None else int(default_wear_tier)
     wear_tier = max(0, min(3, wear_tier))
-    wp = WEAR_PROFILES[wear_tier]
+    mode = str(fparams.get("wear_mode", "factory_micro")).lower()
+    if mode not in ("factory_micro", "pristine", "contact", "legacy"):
+        raise ValueError("wear_mode must be factory_micro, pristine, contact, or legacy")
+    contact_mode = mode in ("factory_micro", "pristine", "contact")
+    is_factory_micro = (mode == "factory_micro")
+    is_pristine = (mode == "pristine")
+    # Default factory_micro / pristine / contact modes NEVER inject unmasked global scratches/chips/dust.
+    base_tier = 0 if contact_mode else wear_tier
+    if is_factory_micro:
+        wp = dict(WEAR_PROFILES[0], roughness_var_mult=0.60, crevice_darken=0.06)
+    elif is_pristine:
+        wp = dict(WEAR_PROFILES[0], roughness_var_mult=0.25, crevice_darken=0.0)
+    else:
+        wp = WEAR_PROFILES[base_tier]
 
     # Commercial luxury/jewelry or pristine override safety
     if family == "stylized_commercial_pbr" and mat_spec.get("wear_tier") is None:
-        wear_tier = 0
+        base_tier = wear_tier = 0
         wp = WEAR_PROFILES[0]
 
     coord_mode, uv_layer_name, auto_uv_reports = _resolve_coord_mode(
@@ -2007,7 +2166,13 @@ def build_material_from_spec(
         cfg=cfg,
         has_photogrammetry_maps=(has_photogrammetry_albedo or has_photogrammetry_normal),
     )
+    mat_spec["_mapped_uv"] = uv_layer_name if coord_mode=="AUTO_UV_METRIC" else None
     is_directional = _is_directional_substrate(family, variant, cfg, mat_spec)
+    if mat_spec.get("scan_blend"):
+        if (not has_photogrammetry_albedo or not user_tile_size_m or coord_mode!="AUTO_UV_METRIC"
+            or is_directional or family not in {"surface","architecture_mineral_wood"}
+            or any(v in variant for v in ("brick","tile","board","veneer","marble","vein","ore_"))):
+            raise ValueError("scan_blend requires a seamless, non-directional scan, tile width and AUTO_UV_METRIC.")
     is_crinkle_enamel = ("crinkle" in variant or "wrinkle" in variant) and family in ("precision_metal", "electronics_backplate")
     is_antique_carved_metal = (
         family == "precision_metal"
@@ -2022,7 +2187,7 @@ def build_material_from_spec(
         and any(k in variant for k in ("wood", "plywood", "walnut", "oak", "birch", "mahogany", "maple", "timber", "veneer"))
     )
     is_sapphire_ar = family == "optical_glass_liquid" and any(
-        k in variant for k in ("sapphire", "watch_glass", "watch_crystal", "crystal", "ar_camera")
+        k in variant for k in ("sapphire", "ar_camera")
     )
     is_optical_black_baffle = any(k in variant for k in ("baffle", "optical_black", "shroud"))
     is_frosted_ag_glass = (family == "electronics_backplate") and ("frosted" in variant or "ag_glass" in variant)
@@ -2034,23 +2199,20 @@ def build_material_from_spec(
     is_agate_gem = family == "subsurface_organic" and any(
         k in variant for k in ("agate", "malachite", "carnelian", "chalcedony", "jade")
     )
-    is_wabi_stoneware = family == "architecture_mineral_wood" and (
-        not is_plywood_edge_primary
-        and not is_wood_hardwood
-        and not ("mineral" in variant or "ore" in variant)
-    )
+    is_wabi_stoneware = family == "architecture_mineral_wood" and any(
+        t in variant for t in ("stoneware","wabi","pottery","unglazed"))
 
-    is_conductor = bool(cfg.get("is_conductor", float(cfg.get("metallic", 0.0)) >= 0.8))
+    is_conductor = bool(mat_spec.get("is_conductor",float(cfg.get("metallic",0)) >= .8 if "metallic" in mat_spec else cfg.get("is_conductor",False)))
     is_transmissive_optic = family in ("optical_glass_liquid", "diamond_gemstone") and not is_conductor
 
     # Resolve & clamp linear albedo (optical_black_baffle allows 0.008; crinkle_enamel allows 0.014!)
     raw_base_rgb = parse_linear_rgb(
-        linear_val=mat_spec.get("base_color_linear", cfg.get("base_color_linear")),
+        linear_val=mat_spec.get("base_color_linear"),
         srgb_val=mat_spec.get("base_color_srgb"),
         default=cfg["base_color_linear"],
     )
     diel_floor = 0.008 if is_optical_black_baffle else (0.014 if is_crinkle_enamel else 0.020)
-    if not is_conductor and not is_transmissive_optic:
+    if not is_conductor and not is_transmissive_optic and family != "surface" and not mat_spec.get("preserve_albedo"):
         base_rgb = clamp_dielectric_linear(raw_base_rgb, floor=diel_floor, ceil=0.85)
     else:
         base_rgb = tuple(max(0.0, min(1.0, float(c))) for c in raw_base_rgb)
@@ -2060,7 +2222,7 @@ def build_material_from_spec(
         default=(0.92, 0.92, 0.92),
     )
 
-    bevel_radius = float(cfg.get("bevel_radius_m") or metrics["bevel_radius_m"])
+    bevel_radius = float(cfg.get("bevel_radius_m", metrics["bevel_radius_m"]))
     bevel_samples = int(cfg.get("bevel_samples") or 4)
     # Split AO distances: tight convex edge reach vs wide concave crevice reach (eliminates thin-wall punch-through!)
     legacy_ao = cfg.get("ao_distance_m")
@@ -2129,8 +2291,34 @@ def build_material_from_spec(
         mat_spec, scratch_profile, wear_tier, variant, mat_name
     )
 
+    wear_zones_spec = list(mat_spec.get("wear_zones", fparams.get("wear_zones")) or [])
+    if contact_mode:
+        if is_pristine:
+            wear_zones_spec = []
+        # Reject missing targets before clearing any material nodes.
+        for zone in wear_zones_spec if (wear_tier or wear_zones_spec) else []:
+            if isinstance(zone, dict) and zone.get("zone_type") == "proximity_part":
+                if not _collect_target_mesh_objects(mat_spec) or any(
+                    name not in bpy.data.objects or bpy.data.objects[name].type != "MESH"
+                    for name in zone.get("source_objects") or []):
+                    raise ValueError("Contact proximity needs existing source and target meshes")
+        # A material override must never turn a soft surface into a scored metal.
+        native = _resolve_scratch_profile({}, family, variant, is_conductor, is_transmissive_optic, coat_w_preview, cfg)
+        kind = pbr_contact.surface_kind(family, variant, native, coat_w_preview)
+        eff_contact_tier = wear_tier if (wear_tier > 0 or not wear_zones_spec) else 1
+        contact_plan = pbr_contact.plan_contacts(
+            wear_zones_spec, None if scratch_profile == "none" else kind,
+            eff_contact_tier, part_size_m, fparams.get("scratch_strength"))
+        wear_zones_spec = contact_plan["zones"]
+        if any(slot != "wood_grain_pores" for slot in fparams.get("imperfection_stack") or []):
+            contact_plan["notes"].append(f"Global imperfection stack suppressed in {mode} mode.")
+        imperfection_stack = [slot for slot in imperfection_stack if slot == "wood_grain_pores"]
+        if not is_factory_micro:
+            wp = dict(wp, crevice_darken=0.0)
+    revised_leather = contact_mode and family == "leather_fabric" and "leather" in variant
+
     # Create clean Blender 5.2.1 Material (ZERO .use_nodes!)
-    mat = ensure_material(mat_name, clear=True)
+    mat = ensure_material(mat_name, clear=True, new_version=not mat_spec.get("replace_existing",False))
     disp_method = str(cfg.get("displacement_method", "BUMP")).upper()
     if disp_method in ("BUMP", "DISPLACEMENT", "BOTH"):
         mat.displacement_method = disp_method
@@ -2146,7 +2334,19 @@ def build_material_from_spec(
     f_l4 = make_frame(nt, "L4_Coat_Imperfections", "L4 · Coat / Thin Film / Imperfections", (0.24, 0.18, 0.30))
     f_l5 = make_frame(nt, "L5_Output", "L5 · Output & Diagnostic AOVs", (0.18, 0.18, 0.20))
 
-    main_coord, obj_coord, uv_coord, gen_coord = _add_coord_hub(nt, coord_mode, part_size_m, f_l0, uv_layer_name=uv_layer_name)
+    main_coord, obj_coord, uv_coord, gen_coord = _add_coord_hub(
+        nt, coord_mode, part_size_m, f_l0, uv_layer_name=uv_layer_name,
+        mapping_space=mat_spec.get("mapping_space","object"), random_offset=bool(mat_spec.get("random_offset",not contact_mode)))
+    # Keep procedural scales physical. Only the four base maps share this aspect correction.
+    map_coord, map_uv = main_coord, uv_coord
+    if tile_xy and tile_xy[0] != tile_xy[1]:
+        if coord_mode != "AUTO_UV_METRIC":
+            raise ValueError("Rectangular maps require AUTO_UV_METRIC for a known tangent and physical aspect ratio.")
+        adjust = add_node(nt, "ShaderNodeMapping", (-1070, -40), "Physical_Tile_Aspect", parent=f_l0)
+        sock_by_id(adjust.inputs,"Scale").default_value = (1.,tile_xy[0]/tile_xy[1],1.)
+        nt.links.new(uv_coord,sock_by_id(adjust.inputs,"Vector"))
+        map_coord = map_uv = sock_by_id(adjust.outputs,"Vector")
+    mat_spec["_tile"] = tile_xy or ([user_tile_size_m]*2 if user_tile_size_m else None)
     out_node = add_node(nt, "ShaderNodeOutputMaterial", (1550, 120), "Material_Output", parent=f_l5)
 
     # -----------------------------------------------------------------------
@@ -2214,7 +2414,7 @@ def build_material_from_spec(
         rvar_sock, _ = _sample_scalar_texture_or_procedural(
             nt,
             slot_name="surface_roughness_var",
-            coord_socket=main_coord,
+            coord_socket=map_coord,
             coord_mode=coord_mode,
             part_size_m=part_size_m,
             explicit_path=tex_cfg.get("roughness") or tex_cfg.get("gloss"),
@@ -2231,10 +2431,12 @@ def build_material_from_spec(
         r_span = max(0.14, rough_delta * 2.2)
         r_lo = max(0.02, base_rough - r_span)
         r_hi = min(0.98, base_rough + r_span)
+        if fparams.get("roughness_mode")=="map":
+            r_lo, r_hi = 0., 1.
         rough_base_map = add_map_range(nt, 0.0, 1.0, r_lo, r_hi, "LINEAR", True, (-520, 320), "Base_Roughness_Range", parent=f_l2)
         nt.links.new(rvar_sock, sock_by_id(rough_base_map.inputs, "Value"))
         cur_rough_sock = sock_by_id(rough_base_map.outputs, "Result")
-        if is_directional:
+        if is_directional and fparams.get("roughness_mode")!="map":
             br_n = add_node(nt, "ShaderNodeTexNoise", (-720, 180), "Directional_Breath_RoughNoise", parent=f_l2)
             sock_by_id(br_n.inputs, "Scale").default_value = float(fparams.get("breath_noise_scale", 3.2))
             sock_by_id(br_n.inputs, "Detail").default_value = 3.0
@@ -2248,7 +2450,11 @@ def build_material_from_spec(
             nt.links.new(cur_rough_sock, sock_by_id(br_add.inputs, "Value"))
             nt.links.new(sock_by_id(br_d.outputs, "Result"), sock_by_id(br_add.inputs, "Value_001"))
             cur_rough_sock = sock_by_id(br_add.outputs, "Value")
-    elif is_directional or is_crinkle_enamel or is_frosted_ag_glass or scratch_profile == "plastic_scuff":
+    elif rough_delta == 0.0 or (is_transmissive_optic and "roughness_delta" not in mat_spec):
+        const = add_node(nt, "ShaderNodeValue", (-520,320), "Base_Roughness", parent=f_l2)
+        const.outputs[0].default_value = base_rough
+        cur_rough_sock = const.outputs[0]
+    elif is_directional or is_crinkle_enamel or is_frosted_ag_glass or scratch_profile == "plastic_scuff" or (contact_mode and not imp_overrides.get("surface_roughness_var")):
         # Smooth low-frequency 3D Noise (Scale 2-5) ONLY -> ZERO concrete-block, Voronoi seams, or cloudy AG-glass fog!
         br_n = add_node(nt, "ShaderNodeTexNoise", (-820, 320), "Smooth_Breath_RoughNoise", parent=f_l2)
         sock_by_id(br_n.inputs, "Scale").default_value = float(fparams.get("breath_noise_scale", 3.5))
@@ -2347,7 +2553,7 @@ def build_material_from_spec(
         or fparams.get("scratch_roughness_delta") is not None
     )
     active_stack = list(imperfection_stack)
-    if has_explicit_scratch and scratch_profile not in ("none", "fabric_wear") and not active_stack:
+    if not contact_mode and has_explicit_scratch and scratch_profile not in ("none", "fabric_wear") and not active_stack:
         fallback_slot = {
             "metal_linear": "micro_scratches",
             "plastic_scuff": "scratch_plastic_scuffs",
@@ -2676,16 +2882,17 @@ def build_material_from_spec(
     curv_ng = get_or_create_nodegroup("NG_CAD_Curvature_AO_Mask")
     curv = add_node(nt, "ShaderNodeGroup", (-220, -320), "CAD_Curvature_AO_Mask", parent=f_l3)
     curv.node_tree = curv_ng
-    curv.inputs["Bevel Radius"].default_value = bevel_radius
-    curv.inputs["Convex AO Distance"].default_value = convex_ao_dist
-    curv.inputs["Concave AO Distance"].default_value = concave_ao_dist
+    curv.inputs["Bevel Radius"].default_value = bevel_radius / unit_m
+    curv.inputs["Convex AO Distance"].default_value = convex_ao_dist / unit_m
+    curv.inputs["Concave AO Distance"].default_value = concave_ao_dist / unit_m
     curv.inputs["Breakup Scale"].default_value = float(fparams.get("wear_breakup_scale", metrics["meso_scale"] * 0.42))
-    curv.inputs["Breakup Strength"].default_value = 0.72 if wear_tier >= 2 else 0.55
-    curv.inputs["Edge Threshold"].default_value = 0.970 if wear_tier >= 3 else (0.975 if wear_tier == 2 else 0.982)
+    curv.inputs["Breakup Strength"].default_value = 0.72 if base_tier >= 2 else 0.55
+    curv.inputs["Edge Threshold"].default_value = 0.970 if base_tier >= 3 else (0.975 if base_tier == 2 else 0.982)
     curv.inputs["Chip Sharpness"].default_value = chip_sharpness
-    curv.inputs["Wear Strength"].default_value = max(0.05, float(fparams.get("edge_wear_strength", wp["edge_wear_strength"])))
+    raw_ew_strength = float(fparams.get("edge_wear_strength", wp["edge_wear_strength"]))
+    curv.inputs["Wear Strength"].default_value = max(0.0, raw_ew_strength)
 
-    if wear_tier >= 2:
+    if not contact_mode and wear_tier >= 2:
         # Skill v1.3: edge_wear_grunge MUST ALWAYS sample in continuous 3D OBJECT_BOX (NEVER 2D UV!)
         grunge_sock, _ = _sample_scalar_texture_or_procedural(
             nt,
@@ -2711,10 +2918,10 @@ def build_material_from_spec(
             nt,
             slot_name="user_normal",
             obj_coord_socket=obj_coord,
-            uv_coord_socket=uv_coord,
+            uv_coord_socket=map_uv,
             coord_mode=coord_mode,
             part_size_m=part_size_m,
-            strength=float(fparams.get("normal_strength", 0.80)),
+            strength=float(fparams.get("normal_strength", 0.55 if revised_leather else 0.80)),
             convention=str(tex_cfg.get("normal_convention", "OPENGL")),
             explicit_path=tex_cfg["normal"],
             custom_dir=custom_texture_dir,
@@ -2746,7 +2953,7 @@ def build_material_from_spec(
         alb_scale = (1.0 / alb_tile_m) if coord_mode in ("OBJECT_BOX", "AUTO_UV_METRIC") else max(1.0, part_size_m / alb_tile_m)
         alb_mp = add_node(nt, "ShaderNodeMapping", (-760, 560), "Albedo_Metric_Map", parent=f_l1)
         sock_by_id(alb_mp.inputs, "Scale").default_value = (alb_scale, alb_scale, alb_scale)
-        nt.links.new(main_coord, sock_by_id(alb_mp.inputs, "Vector"))
+        nt.links.new(map_coord, sock_by_id(alb_mp.inputs, "Vector"))
 
         alb_tex = add_node(nt, "ShaderNodeTexImage", (-520, 560), "Albedo_Map", parent=f_l1)
         alb_tex.image = load_image_datablock(tex_cfg["albedo"], colorspace="sRGB", pack=False)
@@ -2795,6 +3002,14 @@ def build_material_from_spec(
                 brc.default_value = to_rgba(chroma_tint)
                 albedo_sock = rrc
 
+        if pigment_mix:
+            tint = add_mix(nt, "RGBA", "MIX", factor=pigment_mix, loc=(140, 960),
+                           label="Scan_Pigment", parent=f_l1)
+            _, original, solid, mixed = mix_sockets(tint)
+            nt.links.new(albedo_sock, original)
+            solid.default_value = to_rgba(pigment)
+            albedo_sock = mixed
+
         # Gentle low-frequency large-scale breathability on directional substrates (ZERO Voronoi block seams!)
         if is_directional:
             ab_n = add_node(nt, "ShaderNodeTexNoise", (-300, 440), "Directional_Breath_AlbedoNoise", parent=f_l1)
@@ -2809,6 +3024,10 @@ def build_material_from_spec(
             nt.links.new(albedo_sock, aab_m)
             nt.links.new(sock_by_id(ab_r.outputs, "Result"), bab_m)
             albedo_sock = rab_m
+    elif family == "surface" or is_transmissive_optic or mat_spec.get("preserve_albedo"):
+        plain = add_node(nt, "ShaderNodeRGB", (-460,560), "Base_Exact", parent=f_l1)
+        plain.outputs[0].default_value = to_rgba(base_rgb)
+        albedo_sock = plain.outputs[0]
     else:
         mottle_n = add_node(nt, "ShaderNodeTexNoise", (-720, 560), "Albedo_Mottle_Noise", parent=f_l1)
         sock_by_id(mottle_n.inputs, "Scale").default_value = (
@@ -2828,7 +3047,7 @@ def build_material_from_spec(
         albedo_sock = rm
 
     # Crevice subtle AO darkening on opaque materials
-    if wp["crevice_darken"] > 0.0 and not is_transmissive_optic:
+    if wp["crevice_darken"] > 0.0 and not is_transmissive_optic and not (contact_mode and family=="surface"):
         crev_dark = add_mix(nt, "RGBA", "MULTIPLY", factor=wp["crevice_darken"], loc=(-220, 560), label="Crevice_AO_Darken", parent=f_l3)
         fc, ac, bc, rc = mix_sockets(crev_dark)
         nt.links.new(albedo_sock, ac)
@@ -3064,7 +3283,29 @@ def build_material_from_spec(
                 br.inputs["Gabor Anisotropy"].default_value = 0.94
                 br.inputs["Base Roughness"].default_value = base_rough
                 br.inputs["Roughness Delta"].default_value = rough_delta
-                nt.links.new(obj_coord if is_radial else main_coord, br.inputs["Vector"])
+                brush_coord = main_coord
+                if not is_radial and coord_mode in ("AUTO_UV_METRIC","UV"):
+                    # Keep image grain, Gabor ridges and the lobe tangent in one UV basis.
+                    axis = str(fparams.get("brush_axis","U")).upper()
+                    if axis not in {"U","V"}:
+                        raise ValueError("brush_axis must be U or V")
+                    tangent = add_node(nt,"ShaderNodeTangent",(-910,-980),"Brush_Tangent",parent=f_l2)
+                    tangent.direction_type = "UV_MAP"
+                    tangent.uv_map = uv_layer_name if coord_mode=="AUTO_UV_METRIC" else ""
+                    aniso_tangent_sock = tangent.outputs["Tangent"]
+                    br.inputs["Orientation Rad"].default_value = math.pi/2
+                    if axis=="V":
+                        rot = add_node(nt,"ShaderNodeMapping",(-920,-780),"Brush_Axis_V",parent=f_l2)
+                        rot.inputs["Rotation"].default_value[2] = -math.pi/2
+                        nt.links.new(main_coord,rot.inputs["Vector"])
+                        brush_coord = rot.outputs["Vector"]
+                        geo = add_node(nt,"ShaderNodeNewGeometry",(-900,-1140),"Surface_Normal",parent=f_l2)
+                        cross = add_node(nt,"ShaderNodeVectorMath",(-620,-980),"Brush_V_Tangent",parent=f_l2)
+                        cross.operation="CROSS_PRODUCT"
+                        nt.links.new(geo.outputs["Normal"],cross.inputs[0])
+                        nt.links.new(aniso_tangent_sock,cross.inputs[1])
+                        aniso_tangent_sock = cross.outputs["Vector"]
+                nt.links.new(obj_coord if is_radial else brush_coord, br.inputs["Vector"])
 
                 # Combine brushed roughness with smudge/scratch roughness cleanly
                 rmix = add_mix(nt, "FLOAT", factor=0.55, loc=(40, 260), label="Rough_Blend_Brushed", parent=f_l2)
@@ -3074,9 +3315,9 @@ def build_material_from_spec(
                 cur_rough_sock = rr
 
                 br_bump_height = br.outputs["Bump Height"]
-                if not is_radial:
+                if not is_radial and fparams.get("use_brush_map",True):
                     bl_sock, _ = _sample_scalar_texture_or_procedural(
-                        nt, "brushed_linear", main_coord, coord_mode, part_size_m,
+                        nt, "brushed_linear", brush_coord, coord_mode, part_size_m,
                         explicit_path=imp_overrides.get("brushed_linear"), custom_dir=custom_texture_dir,
                         procedural_scale=metrics["micro_scale"], loc=(-640, -760), parent=f_l2, used_textures=used_textures,
                     )
@@ -3094,16 +3335,19 @@ def build_material_from_spec(
                     aniso_tangent_sock = br.outputs["Radial Tangent"]
 
     elif family == "automotive_paint":
-        # Facing same-hue subtle flop on Albedo
-        lw = add_node(nt, "ShaderNodeLayerWeight", (-680, 740), "Paint_Facing", parent=f_l1)
-        sock_by_id(lw.inputs, "Blend").default_value = 0.35
-        flop_mix = add_mix(nt, "RGBA", "MIX", factor=0.5, loc=(-420, 720), label="SameHue_Flop", parent=f_l1)
-        ff, af, bf, rf = mix_sockets(flop_mix)
-        nt.links.new(sock_by_id(lw.outputs, "Facing"), ff)
-        nt.links.new(albedo_sock, af)
-        grazing_col = tuple(max(0.02 if not is_conductor else 0.01, c * 0.62) for c in base_rgb)
-        bf.default_value = to_rgba(grazing_col)
-        albedo_sock = rf
+        # Approximate angular value change while preserving the base texture. No measured BRDF implied.
+        flop = float(fparams.get("paint_flop", .38 if any(t in variant for t in ("metallic","pearl","flake")) else 0.))
+        if flop:
+            if not 0 <= flop <= 1:
+                raise ValueError("paint_flop must be 0..1")
+            lw = add_node(nt, "ShaderNodeLayerWeight", (-680, 740), "Paint_Facing", parent=f_l1)
+            sock_by_id(lw.inputs, "Blend").default_value = .35
+            mix = add_mix(nt, "RGBA", "MULTIPLY", factor=.5, loc=(-420,720), label="Paint_Flop", parent=f_l1)
+            ff, af, bf, rf = mix_sockets(mix)
+            nt.links.new(sock_by_id(lw.outputs, "Facing"), ff)
+            nt.links.new(albedo_sock,af)
+            bf.default_value = to_rgba((1.-flop,)*3)
+            albedo_sock = rf
 
         # Base Normal: Flakes OR Carbon Fiber Weave (strictly decoupled from Coat Normal!)
         if "carbon" in variant:
@@ -3167,30 +3411,34 @@ def build_material_from_spec(
             nt.links.new(base_normal_sock, fl.inputs["Base Normal"])
             base_normal_sock = fl.outputs["Flake Normal"]
 
-        # Independent Clearcoat Normal: scale-aware anti-orange-peel clamp (<= 4 um on small precision lacquer!)
-        is_small_lacquer = ("lacquer" in variant) or (part_size_m < 0.15)
-        op_default_str = 0.10 if is_small_lacquer else 0.28
-        op_default_dist = 0.000003 if is_small_lacquer else 0.000018
-        op_dist = float(fparams.get("orange_peel_distance_m", op_default_dist))
-        if is_small_lacquer and "orange_peel_distance_m" not in fparams:
-            op_dist = min(0.000004, op_dist)
-        op_n = add_node(nt, "ShaderNodeTexNoise", (-540, -820), "OrangePeel_Noise", parent=f_l4)
-        sock_by_id(op_n.inputs, "Scale").default_value = float(fparams.get("orange_peel_scale", 520.0 if is_small_lacquer else 350.0))
-        sock_by_id(op_n.inputs, "Detail").default_value = 1.5
-        sock_by_id(op_n.inputs, "Roughness").default_value = 0.4
-        nt.links.new(obj_coord, sock_by_id(op_n.inputs, "Vector"))
-        op_b = add_bump(
-            nt,
-            float(fparams.get("orange_peel_strength", op_default_str)),
-            op_dist,
-            bump_fw, False, (-280, -820), "OrangePeel_CoatBump", parent=f_l4,
-        )
-        nt.links.new(sock_by_id(op_n.outputs, "Fac"), sock_by_id(op_b.inputs, "Height"))
-        nt.links.new(curv.outputs["Bevel Normal"], sock_by_id(op_b.inputs, "Normal"))
-        coat_normal_sock = sock_by_id(op_b.outputs, "Normal")
+        # Independent Clearcoat Normal: real clearcoated carbon fiber has a glass-flat resin topcoat (NO weave/orange-peel bump!)
+        if "carbon" in variant:
+            coat_normal_sock = curv.outputs["Bevel Normal"]
+        else:
+            # Scale-aware anti-orange-peel clamp (<= 4 um on small precision lacquer!)
+            is_small_lacquer = ("lacquer" in variant) or (part_size_m < 0.15)
+            op_default_str = 0.10 if is_small_lacquer else 0.28
+            op_default_dist = 0.000003 if is_small_lacquer else 0.000014
+            op_dist = float(fparams.get("orange_peel_distance_m", op_default_dist))
+            if is_small_lacquer and "orange_peel_distance_m" not in fparams:
+                op_dist = min(0.000004, op_dist)
+            op_n = add_node(nt, "ShaderNodeTexNoise", (-540, -820), "OrangePeel_Noise", parent=f_l4)
+            sock_by_id(op_n.inputs, "Scale").default_value = float(fparams.get("orange_peel_scale", 520.0 if is_small_lacquer else 350.0))
+            sock_by_id(op_n.inputs, "Detail").default_value = 1.5
+            sock_by_id(op_n.inputs, "Roughness").default_value = 0.4
+            nt.links.new(obj_coord, sock_by_id(op_n.inputs, "Vector"))
+            op_b = add_bump(
+                nt,
+                float(fparams.get("orange_peel_strength", op_default_str)),
+                op_dist,
+                bump_fw, False, (-280, -820), "OrangePeel_CoatBump", parent=f_l4,
+            )
+            nt.links.new(sock_by_id(op_n.outputs, "Fac"), sock_by_id(op_b.inputs, "Height"))
+            nt.links.new(curv.outputs["Bevel Normal"], sock_by_id(op_b.inputs, "Normal"))
+            coat_normal_sock = sock_by_id(op_b.outputs, "Normal")
 
         # Swirl Marks on Coat Normal (explicit enable_swirls / "swirl" variant OR automatic on car_swirl wear_tier >= 1!)
-        should_apply_swirls = bool(
+        should_apply_swirls = not contact_mode and bool(
             fparams.get("enable_swirls", False)
             or "swirl" in variant
             or (scratch_profile == "car_swirl" and wear_tier >= 1 and fparams.get("enable_swirls") is not False)
@@ -3320,7 +3568,7 @@ def build_material_from_spec(
             base_normal_sock = sock_by_id(lb.outputs, "Normal")
             coat_normal_sock = curv.outputs["Bevel Normal"]
             # Optional delicate rotary clearcoat swirls on piano lacquer when worn (car_swirl profile)
-            if fparams.get("enable_swirls", False) or (scratch_profile == "car_swirl" and wear_tier >= 2 and fparams.get("enable_swirls") is not False):
+            if not contact_mode and (fparams.get("enable_swirls", False) or (scratch_profile == "car_swirl" and wear_tier >= 2 and fparams.get("enable_swirls") is not False)):
                 sw_lac = _sample_normal_slot(
                     nt, "swirl_marks_normal", obj_coord, uv_coord, coord_mode, part_size_m,
                     strength=float(fparams.get("swirl_strength", 0.055)), convention="OPENGL",
@@ -3448,7 +3696,7 @@ def build_material_from_spec(
             # (a) Pore-Cavity Albedo Micro-AO (valleys darkened x0.72, raised pebble islands x1.0)
             l_ao = add_map_range(nt, 0.0, 1.0, 0.72, 1.0, "SMOOTHERSTEP", True, (-340, 660), "Leather_PoreCavity_AO", parent=f_l2)
             nt.links.new(lp_sock, sock_by_id(l_ao.inputs, "Value"))
-            l_ao_m = add_mix(nt, "RGBA", "MULTIPLY", factor=0.90, loc=(-120, 660), label="Leather_PoreAO_Darken", parent=f_l2)
+            l_ao_m = add_mix(nt, "RGBA", "MULTIPLY", factor=float(fparams.get("leather_pore_ao", 0.30 if revised_leather else 0.90)), loc=(-120, 660), label="Leather_PoreAO_Darken", parent=f_l2)
             _, ala, bla, rla = mix_sockets(l_ao_m)
             nt.links.new(albedo_sock, ala)
             nt.links.new(sock_by_id(l_ao.outputs, "Result"), bla)
@@ -3457,7 +3705,7 @@ def build_material_from_spec(
             # (b) Roughness Inversion (pore valleys rougher 0.58-0.68, raised pebble islands smoother 0.30-0.40 -> ZERO vinyl!)
             l_r_inv = add_map_range(nt, 0.0, 1.0, 0.63, 0.34, "SMOOTHERSTEP", True, (-220, 260), "Leather_PoreRough_Invert", parent=f_l2)
             nt.links.new(lp_sock, sock_by_id(l_r_inv.inputs, "Value"))
-            l_r_mix = add_mix(nt, "FLOAT", factor=0.80, loc=(40, 260), label="Leather_Rough_Blend", parent=f_l2)
+            l_r_mix = add_mix(nt, "FLOAT", factor=float(fparams.get("leather_rough_mix", 0.30 if revised_leather else 0.80)), loc=(40, 260), label="Leather_Rough_Blend", parent=f_l2)
             _, alr, blr, rlr = mix_sockets(l_r_mix)
             nt.links.new(cur_rough_sock, alr)
             nt.links.new(sock_by_id(l_r_inv.outputs, "Result"), blr)
@@ -3478,7 +3726,10 @@ def build_material_from_spec(
             albedo_sock = rpu
 
             if not has_photogrammetry_normal:
-                lb = add_bump(nt, 0.85, max(0.00018, min(0.00045, bump_dist * 2.6)), bump_fw, False, (-180, -580), "Leather_Pore_Bump", parent=f_l2)
+                lb = add_bump(
+                    nt, float(fparams.get("leather_bump_strength", 0.20 if revised_leather else 0.85)),
+                    float(fparams.get("leather_bump_m", 0.00008 if revised_leather else max(0.00018, min(0.00045, bump_dist * 2.6)))),
+                    bump_fw, False, (-180, -580), "Leather_Pore_Bump", parent=f_l2)
                 nt.links.new(lp_sock, sock_by_id(lb.inputs, "Height"))
                 nt.links.new(base_normal_sock, sock_by_id(lb.inputs, "Normal"))
                 base_normal_sock = sock_by_id(lb.outputs, "Normal")
@@ -3689,7 +3940,7 @@ def build_material_from_spec(
             base_normal_sock = sock_by_id(rb.outputs, "Normal")
 
     elif family == "architecture_mineral_wood":
-        if "mineral" in variant or "ore" in variant:
+        if variant in {"mineral","ore","mineral_ore","mineral_vein","ore_veins"} or variant.startswith(("ore_", "mineral_vein_")):
             # High-octave FBM beats jagged noise for clean, non-muddy dark mineral micro-crystals!
             mn = add_node(nt, "ShaderNodeTexNoise", (-520, -580), "Mineral_FBM_HighOct", parent=f_l2)
             mn.noise_type = "FBM"
@@ -3890,7 +4141,7 @@ def build_material_from_spec(
     # -----------------------------------------------------------------------
     # L3.5: Structured Spatial Wear Zones (`wear_zones` — works on BOTH opaque AND optical glass!)
     # -----------------------------------------------------------------------
-    wear_zones_spec = list(mat_spec.get("wear_zones") or fparams.get("wear_zones") or [])
+    contact_masks = {}
     wear_zones_union_sock = None
     contact_hotspot_mask = None
     zone_edge_chip_sock = None
@@ -3915,6 +4166,10 @@ def build_material_from_spec(
         valid_z_types = ("convex_edge", "concave_crevice", "proximity_part", "hotspot_sphere", "height_gradient", "height_band", "gravity_up")
         valid_z_effects = ("burnish_shine", "plastic_scuff_whiten", "edge_chip_metal", "linear_scratches", "crevice_dust_grime", "fabric_nap_pilling")
 
+        if contact_mode:
+            valid_z_types += ("contact_track", "contact_patch")
+            valid_z_effects = ("contact_trace",)
+
         for z_idx, zcfg in enumerate(wear_zones_spec):
             if not isinstance(zcfg, dict):
                 continue
@@ -3931,7 +4186,11 @@ def build_material_from_spec(
             zy = -1020 - z_idx * 260
             raw_z_sock = None
 
-            if ztype == "convex_edge":
+            if ztype in ("contact_track", "contact_patch"):
+                raw_z_sock = pbr_contact.build_footprint(
+                    nt, zcfg, z_idx, f_l3, bpy.context.scene.unit_settings.scale_length)
+
+            elif ztype == "convex_edge":
                 raw_z_sock = curv.outputs["Convex Wear Mask"] if wear_tier >= 2 else curv.outputs["Combined Edge Mask"]
 
             elif ztype == "concave_crevice":
@@ -3947,7 +4206,8 @@ def build_material_from_spec(
                             pres = add_wear_proximity_attribute(tobj, src_objs, attr_name=attr_name, max_dist_m=max_d)
                             applied_proximity_attrs.append(pres)
                         except ValueError:
-                            pass
+                            if contact_mode:
+                                raise
                 attr_n = add_node(nt, "ShaderNodeAttribute", (-420, zy), f"Zone_{z_idx}_ProxAttr", parent=f_l3)
                 attr_n.attribute_name = attr_name
                 # Break up smooth proximity falloff organically so button-ring wear never looks airbrushed
@@ -3975,7 +4235,7 @@ def build_material_from_spec(
                     rad_vec = (float(rad_raw), float(rad_raw), float(rad_raw))
                 else:
                     rad_vec = tuple(float(v) for v in rad_raw[:3])
-                hs.inputs["Radius XYZ"].default_value = rad_vec
+                hs.inputs["Radius XYZ"].default_value = tuple(x / unit_m for x in rad_vec)
                 hs.inputs["Use Object Space"].default_value = 1.0 if zcfg.get("use_object_space", False) else 0.0
                 hs.inputs["Noise Scale"].default_value = float(zcfg.get("noise_scale", max(8.0, metrics["meso_scale"] * 0.5)))
                 hs.inputs["Noise Warp"].default_value = float(zcfg.get("noise_warp", 0.35))
@@ -4122,7 +4382,12 @@ def build_material_from_spec(
                 wear_zones_union_sock = sock_by_id(z_un.outputs, "Value")
 
             # Execute Physical Tribology Effect for this spatial zone!
-            if zeffect == "burnish_shine":
+            if zeffect == "contact_trace":
+                channel = zcfg["channel"]
+                # A repeated / overlapping stroke must not double the damage.
+                contact_masks[channel] = _accum_concave(
+                    contact_masks.get(channel), z_sock, 1.0, "Contact_Max_" + channel, zy)
+            elif zeffect == "burnish_shine":
                 # Sebum/finger-oil burnishing: LOWERS Roughness (-0.14..-0.28, >=0.08), darkens albedo (x0.89), smooths micro-grain!
                 b_tex = smudge_sock
                 if b_tex is None:
@@ -4448,6 +4713,40 @@ def build_material_from_spec(
                 base_normal_sock = sock_by_id(zfb.outputs, "Normal")
                 zone_sheen_boost = max(zone_sheen_boost, 0.08 * zstr)
 
+    if contact_mode:
+        zero = add_node(nt, "ShaderNodeValue", (720, -1820), "No_Contact", parent=f_l3)
+        zero.outputs[0].default_value = 0.0
+        if wear_zones_union_sock is None:
+            wear_zones_union_sock = zero.outputs[0]
+        for ix, channel in enumerate(("track", "patch")):
+            if channel not in contact_masks:
+                continue
+            mask = contact_masks[channel]
+            y = -1530 - 280 * ix
+            delta = pbr_contact.RESPONSE[kind][ix] * (0.0, 0.35, 0.70, 1.0)[wear_tier]
+            if channel == "track" and fparams.get("scratch_roughness_delta") is not None:
+                delta = min(delta, max(0.0, float(fparams["scratch_roughness_delta"])))
+            name = f"Contact_{kind}_{channel}"
+            amount = add_node(nt, "ShaderNodeMath", (500, y), name, parent=f_l3)
+            amount.operation = "MULTIPLY"
+            nt.links.new(mask, amount.inputs[0])
+            amount.inputs[1].default_value = delta
+            if kind == "coating" and coat_w_preview > 0.0 and not is_transmissive_optic:
+                _accum_coat_rough(amount.outputs[0], name + "_Coat", y)
+            else:
+                _accum_rough(amount.outputs[0], name + "_Rough", y)
+            if channel == "track" and kind == "metal" and wear_tier >= 2:
+                groove = add_bump(nt, strength=0.22,
+                                  distance_m=(0.000002 if wear_tier == 2 else 0.000004),
+                                  filter_width=0.1, invert=True, loc=(690, y - 100),
+                                  label=name + "_Groove", parent=f_l3)
+                nt.links.new(mask, sock_by_id(groove.inputs, "Height"))
+                nt.links.new(base_normal_sock, sock_by_id(groove.inputs, "Normal"))
+                base_normal_sock = sock_by_id(groove.outputs, "Normal")
+        aov_track = add_node(nt, "ShaderNodeOutputAOV", (1550, -580), "AOV_Scratch", parent=f_l5)
+        aov_track.aov_name = "pbr_scratch_mask"
+        nt.links.new(contact_masks.get("track", zero.outputs[0]), sock_by_id(aov_track.inputs, "Value"))
+
     # Skill v1.3: Contact/Edge-Gated Plastic Scratches (sleek -0.10..-0.16 trough + 8-20 um inward micro-groove, ZERO chalk lift!)
     if plastic_raw_scratch_sock is not None and not is_transmissive_optic:
         edge_ce = curv.outputs["Raw Convex Edge"] if "Raw Convex Edge" in curv.outputs else curv.outputs["Combined Edge Mask"]
@@ -4689,7 +4988,7 @@ def build_material_from_spec(
         sock_by_id(bsdf.inputs, "Subsurface Weight").default_value = sss_w
         if sss_w > 0.0:
             sock_by_id(bsdf.inputs, "Subsurface Radius").default_value = tuple(float(x) for x in cfg.get("sss_radius", (1.0, 0.35, 0.2))[:3])
-            sock_by_id(bsdf.inputs, "Subsurface Scale").default_value = float(cfg.get("sss_scale_m", metrics["sss_scale_m"]))
+            sock_by_id(bsdf.inputs, "Subsurface Scale").default_value = float(cfg.get("sss_scale_m", metrics["sss_scale_m"])) / unit_m
             sock_by_id(bsdf.inputs, "Subsurface Anisotropy").default_value = float(cfg.get("sss_anisotropy", 0.0))
 
         # Coat Layer (capped <= 0.3 on brushed/CNC metals to preserve crisp anisotropic highlights)
@@ -4815,7 +5114,7 @@ def build_material_from_spec(
     dust_mask_out = None
 
     # Tier 2 — Exposed Underlayer (Edge Paint Chipping / Exposed Titanium Veins / Foil Stamping / Laminated Plywood)
-    is_mineral_vein = family == "architecture_mineral_wood" and ("mineral" in variant or "ore" in variant)
+    is_mineral_vein = family == "architecture_mineral_wood" and (variant in {"mineral","ore","mineral_ore","mineral_vein","ore_veins"} or variant.startswith(("ore_", "mineral_vein_")))
     is_foil_label = family == "packaging_decal" and "foil" in variant
     is_plywood = family == "architecture_mineral_wood" and ("plywood" in variant) and not is_plywood_edge_primary
     should_build_underlayer = (
@@ -4939,8 +5238,11 @@ def build_material_from_spec(
         nt.links.new(sock_by_id(under.outputs, "BSDF"), sock_by_id(mix_u.inputs, "Shader_001"))
         main_shader_sock = sock_by_id(mix_u.outputs, "Shader")
 
-    # Tier 3 — Zero-Specular Settled Dust Layer (also allows explicit spatial crevice_dust_grime on glass bottles!)
-    dust_str_val = float(fparams.get("dust_strength", wp["dust_strength"]))
+    # Tier 3 — Zero-Specular Settled Dust Layer (NEVER auto-added in factory_micro/pristine unless explicitly requested!)
+    if mode in ("factory_micro", "pristine") and fparams.get("dust_strength") is None:
+        dust_str_val = 0.0
+    else:
+        dust_str_val = 0.0 if (contact_mode and wear_tier == 0 and fparams.get("dust_strength") is None) else float(fparams.get("dust_strength", wp["dust_strength"]))
     if (dust_str_val > 0.0 and not is_transmissive_optic) or (zone_dust_grime_sock is not None):
         ng_dust = get_or_create_nodegroup("NG_Surface_Dust_Layer")
         dust = add_node(nt, "ShaderNodeGroup", (1020, -180), "Tier3_ZeroSpec_Dust", parent=f_l3)
@@ -4993,7 +5295,7 @@ def build_material_from_spec(
         vabs = add_node(nt, "ShaderNodeVolumeAbsorption", (1260, -80), "BeerLambert_Volume", parent=f_l5)
         vcol = parse_linear_rgb(linear_val=cfg["volume_absorption_linear"], default=(0.9, 0.95, 0.92))
         sock_by_id(vabs.inputs, "Color").default_value = to_rgba(vcol)
-        sock_by_id(vabs.inputs, "Density").default_value = vol_density
+        sock_by_id(vabs.inputs, "Density").default_value = vol_density * unit_m
         nt.links.new(sock_by_id(vabs.outputs, "Volume"), sock_by_id(out_node.inputs, "Volume"))
 
     disp_scale = float(cfg.get("displacement_scale_m", 0.0))
@@ -5005,7 +5307,7 @@ def build_material_from_spec(
     if disp_scale > 0.0 and (has_disp_file or fabric_disp_sock is not None):
         if has_disp_file:
             h_sock, _ = _sample_scalar_texture_or_procedural(
-                nt, "displacement_height", main_coord, coord_mode, part_size_m,
+                nt, "displacement_height", map_coord, coord_mode, part_size_m,
                 explicit_path=str(disp_path), custom_dir=custom_texture_dir,
                 tile_size_m_override=user_tile_size_m,
                 loc=(920, -460), parent=f_l5, used_textures=used_textures,
@@ -5014,11 +5316,14 @@ def build_material_from_spec(
             h_sock = fabric_disp_sock
         disp_n = add_node(nt, "ShaderNodeDisplacement", (1260, -260), "Centered_Displacement", parent=f_l5)
         sock_by_id(disp_n.inputs, "Midlevel").default_value = 0.5  # Symmetric bidirectional displacement!
-        sock_by_id(disp_n.inputs, "Scale").default_value = disp_scale
+        sock_by_id(disp_n.inputs, "Scale").default_value = disp_scale / unit_m
         nt.links.new(h_sock, sock_by_id(disp_n.inputs, "Height"))
         nt.links.new(sock_by_id(disp_n.outputs, "Displacement"), sock_by_id(out_node.inputs, "Displacement"))
         if disp_method == "BUMP":
             mat.displacement_method = "BOTH"
+
+    if mat_spec.get("scan_blend"):
+        mat_spec["_scan_blend_channels"] = _blend_scan_offsets(nt,main_coord,f_l0,user_tile_size_m)
 
     # Connect final Surface + Diagnostic AOV outputs for Solo Mode debugging
     nt.links.new(main_shader_sock, sock_by_id(out_node.inputs, "Surface"))
@@ -5045,6 +5350,11 @@ def build_material_from_spec(
         scratch_profile=scratch_profile,
         imperfection_stack=active_stack,
     )
+    meta = json.loads(mat["_pbr_spec_json"])
+    res["wear_mode"] = meta["wear_mode"] = mode
+    if contact_mode:
+        res["contact_plan"] = meta["contact_plan"] = contact_plan
+    mat["_pbr_spec_json"] = json.dumps(meta, ensure_ascii=False)
     if coord_mode == "AUTO_UV_METRIC":
         res["uv_layer_name"] = uv_layer_name
         res["auto_uv_applied"] = auto_uv_reports
@@ -5052,7 +5362,9 @@ def build_material_from_spec(
         res["polyhaven_pbr_set"] = {
             "asset_id": ph_info.get("asset_id"),
             "tile_size_m": user_tile_size_m or ph_info.get("tile_size_m"),
+            "tile_size_xy_m": mat_spec.get("_tile"),
             "license": ph_info.get("license", "CC0"),
+            "actual_res": ph_info.get("actual_res"), "source_url": ph_info.get("source_url"),
         }
     if wear_zones_spec:
         res["wear_zones_count"] = len(wear_zones_spec)
@@ -5084,10 +5396,18 @@ def _finalize_material(
         "imperfection_stack": list(imperfection_stack or []),
         "coord_mode": coord_mode,
         "research_sources": mat_spec.get("research_sources", []),
+        "uv_layer_name": mat_spec.get("_mapped_uv"),
+        "scan_blend_channels": mat_spec.get("_scan_blend_channels",[]),
+        "domain": mat_spec.get("domain","auto"), "part_size_m": mat_spec.get("_span_m"),
+        "tile_size_xy_m": mat_spec.get("_tile"), "research": mat_spec.get("research",{}),
+        "evidence": mat_spec.get("_evidence",{}), "polyhaven_texture_id": mat_spec.get("polyhaven_texture_id"),
     }
     mat["_pbr_spec_json"] = json.dumps(meta_record, ensure_ascii=False)
     assigned = _assign_material(mat, mat_spec) if assign_to_objects else []
     return {
+        "scan_blend_channels":meta_record["scan_blend_channels"],
+        "evidence": meta_record["evidence"], "part_size_m": meta_record["part_size_m"],
+        "tile_size_xy_m": meta_record["tile_size_xy_m"], "research": meta_record["research"], "domain": meta_record["domain"],
         "material_name": mat.name,
         "family": family,
         "variant": variant,
@@ -5114,7 +5434,7 @@ def build_materials_from_json(
     else:
         spec_doc = dict(spec_path_or_dict)
 
-    default_tier = int(wear_tier_override) if wear_tier_override is not None else int(spec_doc.get("default_wear_tier", 1))
+    default_tier = int(wear_tier_override) if wear_tier_override is not None else int(spec_doc.get("default_wear_tier", 0))
     cm = spec_doc.get("color_management") or {}
 
     # Determine highest required optical bounce tier across the spec
@@ -5122,22 +5442,34 @@ def build_materials_from_json(
     optical_tier = "standard"
     if "diamond_gemstone" in families_present:
         optical_tier = "diamond_caustics"
-    elif "optical_glass_liquid" in families_present:
+    elif "optical_glass_liquid" in families_present or any(
+            m.get("process") in ("glass", "liquid", "pane", "filter_lens", "translucent")
+            for m in spec_doc.get("materials", [])):
         optical_tier = "optics_glass"
 
-    engine_info = configure_cycles_engine(
-        scene=bpy.context.scene,
-        samples=bpy.context.scene.cycles.samples or 64,
-        device="GPU",
-        view_transform=cm.get("view_transform", "AgX"),
-        look=cm.get("look", "AgX - Base Contrast"),
-        exposure=float(cm.get("exposure", 0.0)),
-        optical_tier=optical_tier,
-    )
+    scene = bpy.context.scene
+    vs = scene.view_settings
+    if spec_doc.get("configure_scene", False):
+        engine_info = configure_cycles_engine(
+            scene=scene,samples=scene.cycles.samples or 64,device=spec_doc.get("device","GPU"),
+            view_transform=cm.get("view_transform",vs.view_transform),look=cm.get("look",vs.look),
+            exposure=float(cm.get("exposure",vs.exposure)),optical_tier=optical_tier)
+    else:
+        # Editing a material must not reset the user's scene, device, look or sample budget.
+        for field in ("view_transform","look","exposure","gamma"):
+            if field in cm:
+                setattr(vs, field, cm[field])
+        engine_info=dict(engine=scene.render.engine,device=scene.cycles.device,samples=scene.cycles.samples,
+                         view_transform=vs.view_transform,look=vs.look,exposure=vs.exposure,gamma=vs.gamma)
 
     built = []
     for mspec in spec_doc.get("materials", []):
         ms = dict(mspec)
+        ms.setdefault("domain", spec_doc.get("domain","auto"))
+        if spec_doc.get("offline"):
+            ms["offline"]=True
+        if "wear_mode" not in (ms.get("family_params") or {}):
+            ms.setdefault("wear_mode", spec_doc.get("wear_mode", "contact"))
         if wear_tier_override is not None:
             ms["wear_tier"] = int(wear_tier_override)
         built.append(
@@ -5155,6 +5487,7 @@ def build_materials_from_json(
         "default_wear_tier": default_tier,
         "optical_tier": optical_tier,
         "engine": engine_info,
+        "color_management": {k: getattr(vs,k) for k in ("view_transform","look","exposure","gamma")},
         "built_count": len(built),
         "material_count": len(built),
         "materials": built,
@@ -5184,6 +5517,8 @@ def _cli_main() -> None:
     args = parser.parse_args(argv)
 
     print_official_banner()
+    if args.save_blend and Path(args.save_blend).exists():
+        raise FileExistsError("Choose a fresh output .blend path")
     res = build_materials_from_json(args.spec, wear_tier_override=args.wear_tier, custom_texture_dir=args.custom_textures)
     if args.save_blend:
         bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.save_blend).resolve()))

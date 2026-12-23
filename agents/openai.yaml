@@ -1,0 +1,4 @@
+interface:
+  display_name: "栗子老师的材质 Skill v2.1"
+  short_description: "为 Blender 白模制作写实材质和灯光，匹配参考照片或单独精修指定零件"
+  default_prompt: "请用 $lizi-pbr-skill 检查我的 Blender 白模，设计写实材质和灯光，并将结果另存为新工程。"

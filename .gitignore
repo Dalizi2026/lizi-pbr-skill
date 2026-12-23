@@ -10,3 +10,8 @@ Thumbs.db
 # On-demand Poly Haven CC0 photogrammetry texture cache (downloaded locally at runtime)
 assets/textures/cache/*
 !assets/textures/cache/README.md
+
+# User-provided maps and local Blender projects
+assets/textures/custom/*
+!assets/textures/custom/README.md
+*.blend

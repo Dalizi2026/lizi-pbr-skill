@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 fetch_cc0_assets.py — Standalone CC0 Asset Fetcher, On-Demand Poly Haven PBR Cache & Verifier
-for 栗子老师的材质 Skill (`lizi-pbr-skill` v1.3 Hybrid Asset Architecture).
+for 栗子老师的材质 Skill (`lizi-pbr-skill` v2.1.0).
 Official Free Repo: https://github.com/Dalizi2026/lizi-pbr-skill | Douyin: 是栗子老师呀
 
 Uses ONLY the Python standard library (zero third-party pip packages required) and works BOTH:
@@ -9,7 +9,7 @@ Uses ONLY the Python standard library (zero third-party pip packages required) a
   - Imported directly inside Blender 5.2.1 LTS Python (`from fetch_cc0_assets import ...`)
 
 Capabilities:
-  1. Search & auto-fetch real CC0 photogrammetry PBR sets (Diffuse/Albedo sRGB, nor_gl OpenGL
+  1. Search & fetch reviewed CC0 photogrammetry PBR sets (Diffuse/Albedo sRGB, nor_gl OpenGL
      Tangent Normal Non-Color, Rough Non-Color, Displacement Non-Color + real-world tile_size_m)
      on-demand from Poly Haven's public API into the gitignored local cache
      `assets/textures/cache/<asset_id>/` with 24h local catalog indexing & instant cache hits.
@@ -24,7 +24,7 @@ Usage examples:
   python scripts/fetch_cc0_assets.py --search "walnut wood"
   python scripts/fetch_cc0_assets.py --search "linen fabric" --category fabric --limit 8
   python scripts/fetch_cc0_assets.py --fetch-pbr black_walnut_veneer_02 --res 2k
-  python scripts/fetch_cc0_assets.py --auto-fetch "dark woven fabric" --res 2k
+  python scripts/fetch_cc0_assets.py --search "dark woven fabric"
   python scripts/fetch_cc0_assets.py --list-hdris --search studio --limit 20
   python scripts/fetch_cc0_assets.py --hdri studio_small_09 --res 4k --fmt exr
   python scripts/fetch_cc0_assets.py --list-textures --search metal --limit 20
@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import tempfile
 import http.client
 import json
 import math
@@ -52,7 +53,7 @@ from typing import Any, Optional
 
 POLYHAVEN_API = "https://api.polyhaven.com"
 POLYHAVEN_WEB = "https://polyhaven.com/a"
-USER_AGENT = "lizi-pbr-skill-fetcher/1.3 (+https://github.com/Dalizi2026/lizi-pbr-skill)"
+USER_AGENT = "lizi-pbr-skill-fetcher/2.0 (+https://github.com/Dalizi2026/lizi-pbr-skill)"
 OFFICIAL_FREE_NOTICE = (
     "[栗子老师的材质 Skill | 完全免费开源 · 严禁倒卖] "
     "官方仓库: https://github.com/Dalizi2026/lizi-pbr-skill | 抖音: 是栗子老师呀 — "
@@ -453,7 +454,6 @@ def _load_polyhaven_textures_index(
         assets = _http_json(url, timeout=DEFAULT_HTTP_TIMEOUT)
         if not isinstance(assets, dict) or not assets:
             raise ValueError("Poly Haven textures API returned empty or invalid catalog.")
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
         wrapped = {
             "fetched_at": time.time(),
             "fetched_at_iso": datetime.now(timezone.utc).isoformat(),
@@ -461,9 +461,22 @@ def _load_polyhaven_textures_index(
             "count": len(assets),
             "assets": assets,
         }
-        tmp_path = cache_path.with_suffix(".json.part")
-        tmp_path.write_text(json.dumps(wrapped, ensure_ascii=False), encoding="utf-8")
-        tmp_path.replace(cache_path)
+        # Only one writer may own a temporary file. The catalog is still usable
+        # in memory when a read-only install or SMB lock blocks persistence.
+        tmp_path = None
+        try:
+            cache_path.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", dir=cache_path.parent, encoding="utf8",
+                                             prefix=".polyhaven-",suffix=".part",delete=False) as f:
+                tmp_path=Path(f.name)
+                json.dump(wrapped,f,ensure_ascii=False)
+            tmp_path.replace(cache_path)
+        except OSError:
+            pass
+        finally:
+            if tmp_path is not None:
+                try: tmp_path.unlink(missing_ok=True)
+                except OSError: pass
         return assets
     except Exception:
         if stale_assets is not None:
@@ -805,6 +818,8 @@ def _try_load_cached_pbr_set(
         "roughness": resolved_paths["roughness"],
         "displacement": resolved_paths["displacement"],
         "tile_size_m": float(meta.get("tile_size_m", 0.5)),
+        "tile_size_xy_m": meta.get("tile_size_xy_m"),
+        "actual_res": (maps.get("albedo") or {}).get("res"),
         "normal_convention": str(meta.get("normal_convention", "OPENGL")),
         "license": "CC0",
         "source_url": str(meta.get("source_url", f"{POLYHAVEN_WEB}/{asset_id}")),
@@ -961,10 +976,12 @@ def fetch_polyhaven_pbr_set(
         "roughness": resolved_paths["roughness"],
         "displacement": resolved_paths["displacement"],
         "tile_size_m": tile_size_m,
+        "tile_size_xy_m": tile_size_xy_m,
         "normal_convention": normal_convention,
         "license": "CC0",
         "source_url": source_url,
         "cache_hit": not downloaded_any,
+        "actual_res": (maps_meta.get("albedo") or {}).get("res"),
     }
 
 
@@ -977,38 +994,8 @@ def auto_fetch_material_textures(
     prefer_ext: str = "jpg",
     verbose: bool = True,
 ) -> dict[str, Any]:
-    """Search Poly Haven CC0 textures, pick the top relevant match, and fetch its PBR map set.
-
-    Returns a dict directly consumable by `pbr_builders.py`:
-        `{asset_id, cache_dir, albedo, normal, roughness, displacement, tile_size_m,
-          normal_convention, license, source_url, cache_hit, query, candidates}`
-    """
-    results = search_polyhaven_textures(query=query, category=category, limit=8)
-    if not results:
-        raise ValueError(f"No Poly Haven CC0 textures matched query {query!r} (category={category!r}).")
-
-    last_exc: Exception | None = None
-    for cand in results[:3]:
-        cid = cand["asset_id"]
-        try:
-            pbr_set = fetch_polyhaven_pbr_set(
-                asset_id=cid,
-                out_dir=out_dir,
-                res=res,
-                prefer_ext=prefer_ext,
-                verbose=verbose,
-            )
-            pbr_set["query"] = query
-            pbr_set["match_score"] = cand["score"]
-            pbr_set["candidates"] = [r["asset_id"] for r in results[:5]]
-            return pbr_set
-        except Exception as exc:
-            last_exc = exc
-            if verbose:
-                print(f"Warning: candidate '{cid}' failed ({exc}); trying next match...", file=sys.stderr)
-
-    assert last_exc is not None
-    raise last_exc
+    """Compatibility guard. A text search is not evidence of a matching finish."""
+    raise ValueError("Automatic first-hit download retired. Search with --search, inspect the finish, then use --fetch-pbr ASSET_ID.")
 
 
 def list_studio_hdris(search: str | None = None, contrast: str | None = None, limit: int = 25) -> None:
@@ -1224,8 +1211,8 @@ def _print_pbr_result(result: dict[str, Any], as_json: bool = False) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=(
-            "Search, auto-fetch & verify CC0 Poly Haven PBR texture sets, Studio HDRIs, "
-            "and imperfection maps for 栗子老师的材质 Skill (lizi-pbr-skill v1.3)."
+            "Search, pin & verify CC0 Poly Haven PBR texture sets, Studio HDRIs, "
+            "and imperfection maps for 栗子老师的材质 Skill (lizi-pbr-skill v2.1.0)."
         )
     )
     p.add_argument("--verify", action="store_true", help="Verify all bundled files listed in assets/manifest.json.")
@@ -1250,7 +1237,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         metavar="QUERY",
-        help="Search Poly Haven, pick the top match, and download its complete CC0 PBR set into assets/textures/cache/.",
+        help="Retired. Review --search results then use --fetch-pbr ASSET_ID.",
     )
     p.add_argument("--out-dir", type=str, default=None, help="Optional custom cache root directory for --fetch-pbr / --auto-fetch.")
     p.add_argument("--force-refresh", action="store_true", help="Bypass local cache / 24h catalog TTL and re-fetch.")

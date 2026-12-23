@@ -1,0 +1,436 @@
+{
+  "source": "https://rgl.epfl.ch/materials/",
+  "license": "CC0 1.0",
+  "method": "RGL RGB / Mitsuba 3.9.1 scalar_rgb, luminance proxy, diffuse plus one anisotropic GGX lobe, Smith correlated and Schlick. Fit, not ground truth. Axes in sample frame. Not a colour calibration.",
+  "training": 333,
+  "held_out": 408,
+  "items": {
+    "aniso_brushed_aluminium_1": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/aniso_brushed_aluminium_1/aniso_brushed_aluminium_1_rgb.bsdf",
+      "description": "Brushed aluminium sheet (https://www.gah.de/profile-bleche/produkte/reparatur-und-bastlerbleche-1/glattblech-8/)",
+      "sha256": "f99b06bad91e49da99cbdcafc0ee7737498240a768d07d458ef54574cd9c036e",
+      "roughness": 0.22286,
+      "anisotropy": 1.02058,
+      "principal_axis_deg": 178.83,
+      "slope_xy": [
+        0.174002,
+        0.014177
+      ],
+      "specular_coefficient": 1.2,
+      "diffuse_coefficient": 0.05108,
+      "head_on_ratio": 256.755,
+      "holdout_error_stops": [
+        0.5958,
+        1.6165
+      ],
+      "specular_p90_stops": 1.756,
+      "use": "diagnostic",
+      "anisotropic_display": true,
+      "conductor": {
+        "single": [
+          0.219087,
+          1.0,
+          0.989993,
+          -3.141597
+        ],
+        "dual": [
+          0.207799,
+          1.0,
+          0.984712,
+          3.141747,
+          0.582197,
+          0.581789,
+          0.924654
+        ],
+        "single_error_stops": [
+          0.9128,
+          1.8319
+        ],
+        "dual_error_stops": [
+          0.5122,
+          1.2544
+        ]
+      }
+    },
+    "aniso_copper_sheet": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/aniso_copper_sheet/aniso_copper_sheet_rgb.bsdf",
+      "description": "Smooth copper sheet -- anisotropic",
+      "sha256": "b30591cac7fdc6599299b4ee54f5766e95168a9803ae3ec350077bc641a54563",
+      "roughness": 0.1274,
+      "anisotropy": 0.8747,
+      "principal_axis_deg": 90.29,
+      "slope_xy": [
+        0.035189,
+        0.007487
+      ],
+      "specular_coefficient": 1.14652,
+      "diffuse_coefficient": 0.02753,
+      "head_on_ratio": 42124.788,
+      "holdout_error_stops": [
+        1.0901,
+        2.4536
+      ],
+      "specular_p90_stops": 2.719,
+      "use": "diagnostic",
+      "anisotropic_display": true,
+      "conductor": {
+        "single": [
+          0.138032,
+          0.869652,
+          0.989998,
+          1.570798
+        ],
+        "dual": [
+          0.078484,
+          0.501717,
+          0.912256,
+          1.736158,
+          0.279261,
+          1.0,
+          0.44225
+        ],
+        "single_error_stops": [
+          1.4163,
+          2.508
+        ],
+        "dual_error_stops": [
+          0.7583,
+          2.0037
+        ]
+      }
+    },
+    "aniso_green_pvc": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/aniso_green_pvc/aniso_green_pvc_rgb.bsdf",
+      "description": "Guttagliss Hobbycolor, https://www.gutta.com/en/products/decorative-sheets/hobbycolor.html",
+      "sha256": "6578c7a2223f3382d320d580fee5bd10f13f8234dcbab24740a3faf05444bada",
+      "roughness": 0.3598,
+      "anisotropy": 0.80281,
+      "principal_axis_deg": 179.96,
+      "slope_xy": [
+        0.245759,
+        0.068191
+      ],
+      "specular_coefficient": 0.06534,
+      "diffuse_coefficient": 0.17862,
+      "head_on_ratio": 8.286,
+      "holdout_error_stops": [
+        0.1637,
+        0.416
+      ],
+      "specular_p90_stops": 0.347,
+      "use": "compare_same_finish",
+      "anisotropic_display": true
+    },
+    "weta_brushed_steel_satin_pink": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/weta_brushed_steel_satin_pink/weta_brushed_steel_satin_pink_rgb.bsdf",
+      "description": "Brushed steel samples from Weta Digital (\"Satin Pink\")",
+      "sha256": "a27e92010bd772fc26a2684c811dfeda4679b527bbd49a3311a4cc794b520ee0",
+      "roughness": 0.35308,
+      "anisotropy": 1.06797,
+      "principal_axis_deg": 2.58,
+      "slope_xy": [
+        0.632686,
+        0.024565
+      ],
+      "specular_coefficient": 1.06472,
+      "diffuse_coefficient": 0.05467,
+      "head_on_ratio": 15.946,
+      "holdout_error_stops": [
+        0.5184,
+        2.2
+      ],
+      "specular_p90_stops": 2.312,
+      "use": "diagnostic",
+      "anisotropic_display": true,
+      "conductor": {
+        "single": [
+          0.341872,
+          1.0,
+          0.849819,
+          0.000186
+        ],
+        "dual": [
+          0.306052,
+          1.0,
+          0.62441,
+          0.000107,
+          0.670311,
+          0.363337,
+          0.906759
+        ],
+        "single_error_stops": [
+          0.7461,
+          1.997
+        ],
+        "dual_error_stops": [
+          0.3017,
+          1.5101
+        ]
+      }
+    },
+    "irid_flake_paint1_fine": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/irid_flake_paint1_fine/irid_flake_paint1_fine_rgb.bsdf",
+      "description": "Iridescent flake car paint (\"Dupli-color flip flop ultra\") on top of aluminium with black primer",
+      "sha256": "798ea8e68fbe589d3ab864b4e070eb6250208ac2bb3288646217fc967be36ec1",
+      "roughness": 0.1371,
+      "anisotropy": 0.0325,
+      "principal_axis_deg": 179.96,
+      "slope_xy": [
+        0.019077,
+        0.018519
+      ],
+      "specular_coefficient": 0.06088,
+      "diffuse_coefficient": 0.03932,
+      "head_on_ratio": 1371.739,
+      "holdout_error_stops": [
+        0.3704,
+        1.0905
+      ],
+      "specular_p90_stops": 0.974,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "irid_flake_paint2": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/irid_flake_paint2/irid_flake_paint2_rgb.bsdf",
+      "description": "Iridescent car paint with flakes",
+      "sha256": "9b878a52b85f892ee61ceb1c947767f76ffa3fa7d22c2044400e901be5116eb9",
+      "roughness": 0.21272,
+      "anisotropy": 0.00582,
+      "principal_axis_deg": 0.8,
+      "slope_xy": [
+        0.04537,
+        0.045132
+      ],
+      "specular_coefficient": 0.08217,
+      "diffuse_coefficient": 0.10097,
+      "head_on_ratio": 103.621,
+      "holdout_error_stops": [
+        0.2614,
+        0.7234
+      ],
+      "specular_p90_stops": 0.451,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "cc_amber_citrine": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/cc_amber_citrine/cc_amber_citrine_rgb.bsdf",
+      "description": "TeckWrap vinyl wrapping film (Amber Citrine MCH05)",
+      "sha256": "d170531a69f0c0f560be20835b26968ff8cb364d4651ba244a0a074558202533",
+      "roughness": 0.08058,
+      "anisotropy": 0.13517,
+      "principal_axis_deg": 179.97,
+      "slope_xy": [
+        0.006928,
+        0.006085
+      ],
+      "specular_coefficient": 0.1172,
+      "diffuse_coefficient": 0.12419,
+      "head_on_ratio": 50887.56,
+      "holdout_error_stops": [
+        0.9841,
+        2.7059
+      ],
+      "specular_p90_stops": 3.108,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "cm_white": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/cm_white/cm_white_rgb.bsdf",
+      "description": "TeckWrap vinyl wrapping film (White CM02)",
+      "sha256": "e11ba9349e7af32339881e5a7753c996ffaee70d394c1b07e65db1569928b713",
+      "roughness": 0.28549,
+      "anisotropy": 0.03126,
+      "principal_axis_deg": 89.96,
+      "slope_xy": [
+        0.082674,
+        0.080348
+      ],
+      "specular_coefficient": 0.03351,
+      "diffuse_coefficient": 0.77043,
+      "head_on_ratio": 1.97,
+      "holdout_error_stops": [
+        0.131,
+        0.4107
+      ],
+      "specular_p90_stops": 0.371,
+      "use": "compare_same_finish",
+      "anisotropic_display": false
+    },
+    "cm_military_green": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/cm_military_green/cm_military_green_rgb.bsdf",
+      "description": "TeckWrap vinyl wrapping film (Military Green CM09)",
+      "sha256": "c6f0806576853c578a56729804722d5af37ba20ca236dfcc4dc09e962be016f5",
+      "roughness": 0.34089,
+      "anisotropy": 0.05813,
+      "principal_axis_deg": 90.0,
+      "slope_xy": [
+        0.119369,
+        0.113124
+      ],
+      "specular_coefficient": 0.04791,
+      "diffuse_coefficient": 0.03034,
+      "head_on_ratio": 26.834,
+      "holdout_error_stops": [
+        0.2006,
+        0.5271
+      ],
+      "specular_p90_stops": 0.338,
+      "use": "compare_same_finish",
+      "anisotropic_display": false
+    },
+    "laika_ceiling_paint_18_gray": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/laika_ceiling_paint_18_gray/laika_ceiling_paint_18_gray_rgb.bsdf",
+      "description": "Waterborne ceiling paint, ultra flat, custom color match to Kodak 18% gray card. Provided by LAIKA.",
+      "sha256": "1a0b06c7ef0eaadab84d1985210677e9450b9122e2b40d761b273eee63ae944d",
+      "roughness": 0.88164,
+      "anisotropy": 0.003,
+      "principal_axis_deg": 0.07,
+      "slope_xy": [
+        0.778338,
+        0.776236
+      ],
+      "specular_coefficient": 0.1844,
+      "diffuse_coefficient": 0.0875,
+      "head_on_ratio": 1.065,
+      "holdout_error_stops": [
+        0.0276,
+        0.0905
+      ],
+      "specular_p90_stops": 0.093,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "colodur_napoli_4f": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/colodur_napoli_4f/colodur_napoli_4f_rgb.bsdf",
+      "description": "Coop Colodur wall paint sample swatch (Napoli 4F)",
+      "sha256": "8a8d491956c36ab75c1676ee2acc34c550215a3e771ef5b7e3046654359000c1",
+      "roughness": 0.74768,
+      "anisotropy": 0.00064,
+      "principal_axis_deg": 179.95,
+      "slope_xy": [
+        0.559181,
+        0.558858
+      ],
+      "specular_coefficient": 0.14767,
+      "diffuse_coefficient": 0.0,
+      "head_on_ratio": 1.387,
+      "holdout_error_stops": [
+        0.1526,
+        0.2482
+      ],
+      "specular_p90_stops": 0.241,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "colodur_connemara_4c": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/colodur_connemara_4c/colodur_connemara_4c_rgb.bsdf",
+      "description": "Coop Colodur wall paint sample swatch (Connemara 4C)",
+      "sha256": "ad6ba63dddf68b501708bc9db95a5385f1f0c18a670f083f5d0842197493b8ec",
+      "roughness": 0.48018,
+      "anisotropy": 0.78268,
+      "principal_axis_deg": 44.97,
+      "slope_xy": [
+        0.424095,
+        0.125358
+      ],
+      "specular_coefficient": 0.00309,
+      "diffuse_coefficient": 0.45792,
+      "head_on_ratio": 1.119,
+      "holdout_error_stops": [
+        0.0514,
+        0.1163
+      ],
+      "specular_p90_stops": 0.114,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "paper_white": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/paper_white/paper_white_rgb.bsdf",
+      "description": "White A4 paper (160 gsm)",
+      "sha256": "9d641fbb56358275509b2b1053d1002313e2dabc7b3ec202eb5c5a6943f7b70e",
+      "roughness": 0.83779,
+      "anisotropy": 0.00689,
+      "principal_axis_deg": 0.0,
+      "slope_xy": [
+        0.704084,
+        0.699719
+      ],
+      "specular_coefficient": 0.2993,
+      "diffuse_coefficient": 0.70725,
+      "head_on_ratio": 1.092,
+      "holdout_error_stops": [
+        0.0097,
+        0.0539
+      ],
+      "specular_p90_stops": 0.054,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "cardboard": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/cardboard/cardboard_rgb.bsdf",
+      "description": "Brown corrugated cardboard, smooth surface",
+      "sha256": "7193583198e13029c72a942076dacc3b63a7c32337abaa6e24f461b7964e7cb7",
+      "roughness": 0.70053,
+      "anisotropy": 0.01582,
+      "principal_axis_deg": 90.0,
+      "slope_xy": [
+        0.49427,
+        0.487234
+      ],
+      "specular_coefficient": 0.32813,
+      "diffuse_coefficient": 0.0,
+      "head_on_ratio": 1.56,
+      "holdout_error_stops": [
+        0.1136,
+        0.2634
+      ],
+      "specular_p90_stops": 0.223,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "satin_gold": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/satin_gold/satin_gold_rgb.bsdf",
+      "description": "TeckWrap vinyl wrapping film (Gold Satin CK906)",
+      "sha256": "dfc3fc330b4c5ba1a0c631e5993cdf69e7c20b78a5962c453d4d272bf2a53b76",
+      "roughness": 0.47343,
+      "anisotropy": 0.98632,
+      "principal_axis_deg": 46.61,
+      "slope_xy": [
+        0.668819,
+        0.075115
+      ],
+      "specular_coefficient": 1.19154,
+      "diffuse_coefficient": 0.55524,
+      "head_on_ratio": 12.402,
+      "holdout_error_stops": [
+        0.224,
+        2.0452
+      ],
+      "specular_p90_stops": 0.9,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    },
+    "acrylic_felt_white": {
+      "source": "https://d38rqfq1h7iukm.cloudfront.net/media/materials/acrylic_felt_white/acrylic_felt_white_rgb.bsdf",
+      "description": "White acrylic felt (Edukit A4)",
+      "sha256": "f5278e6c0e3995a113c284b0ceb99202d3fdcdf5d4aae2a7f0909631dcb5bceb",
+      "roughness": 0.73333,
+      "anisotropy": 0.00177,
+      "principal_axis_deg": 90.33,
+      "slope_xy": [
+        0.538198,
+        0.537341
+      ],
+      "specular_coefficient": 0.3839,
+      "diffuse_coefficient": 0.36141,
+      "head_on_ratio": 1.303,
+      "holdout_error_stops": [
+        0.1464,
+        0.1867
+      ],
+      "specular_p90_stops": 0.19,
+      "use": "diagnostic",
+      "anisotropic_display": false
+    }
+  }
+}

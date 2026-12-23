@@ -1,0 +1,301 @@
+{
+  "basis": "Linear Rec.709 effective eta/k fitted to unpolarized Fresnel for an air-metal boundary. D65, CIE 1931 2 degree, 380-780 nm (1 nm). Representative bulk optical response, not a full spectral renderer or a measured surface finish.",
+  "observer": [
+    "https://doi.org/10.25039/CIE.DS.hjfjmt59",
+    "https://doi.org/10.25039/CIE.DS.xvudnb9b"
+  ],
+  "nk_database": "https://doi.org/10.1038/s41597-023-02898-2",
+  "fit_angles": [
+    0,
+    15,
+    30,
+    45,
+    55,
+    60,
+    66,
+    72,
+    78,
+    82,
+    85,
+    88
+  ],
+  "holdout_deg": [
+    5,
+    21,
+    37,
+    50,
+    63,
+    71,
+    76,
+    80,
+    84,
+    87,
+    89
+  ],
+  "materials": {
+    "Cu": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Cu/nk/Johnson.yml",
+      "archive_version_sha256": "265ef243207866361daff0544b5d11fe7142bb2ec79681913546d4334f81a009",
+      "reference": "https://doi.org/10.1103/PhysRevB.6.4370",
+      "eta": [
+        0.21658,
+        1.043815,
+        1.294633
+      ],
+      "k": [
+        3.32708,
+        2.624146,
+        2.361037
+      ],
+      "linear_f0": [
+        0.931733,
+        0.622649,
+        0.522328
+      ],
+      "rmse": 0.001028,
+      "max_abs_holdout": 0.00278
+    },
+    "Ag": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Ag/nk/Johnson.yml",
+      "archive_version_sha256": "8c79d5e2529e4d3a51e1502b42f2e96e63b3cb49e1036c66b86eb9dbdd0c65a5",
+      "reference": "https://doi.org/10.1103/PhysRevB.6.4370",
+      "eta": [
+        0.056053,
+        0.054921,
+        0.043229
+      ],
+      "k": [
+        4.462087,
+        3.545142,
+        2.589991
+      ],
+      "linear_f0": [
+        0.98936,
+        0.98395,
+        0.977822
+      ],
+      "rmse": 3.1e-05,
+      "max_abs_holdout": 9.9e-05
+    },
+    "Au": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Au/nk/Johnson.yml",
+      "archive_version_sha256": "9f4bdab6bd49f7c6a1c48b5fb5482c7448caf4b6de39594a34ecd66dcf592774",
+      "reference": "https://doi.org/10.1103/PhysRevB.6.4370",
+      "eta": [
+        0.002,
+        0.49963,
+        1.467389
+      ],
+      "k": [
+        10.244487,
+        2.261219,
+        1.773751
+      ],
+      "linear_f0": [
+        1.037586,
+        0.728344,
+        0.364585
+      ],
+      "rmse": 0.012805,
+      "max_abs_holdout": 0.037661
+    },
+    "Ni": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Ni/nk/Johnson.yml",
+      "archive_version_sha256": "76423eb6a66de6eddb21214a862920356e31d1608a4098931c04cfed0019002c",
+      "reference": "https://doi.org/10.1103/PhysRevB.9.5056",
+      "eta": [
+        2.031033,
+        1.902657,
+        1.727799
+      ],
+      "k": [
+        4.198163,
+        3.569542,
+        2.895123
+      ],
+      "linear_f0": [
+        0.6971,
+        0.640477,
+        0.56325
+      ],
+      "rmse": 0.000186,
+      "max_abs_holdout": 0.000472
+    },
+    "Cr": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Cr/nk/Johnson.yml",
+      "archive_version_sha256": "756f5c6be6c19c46dc3fb1580db069aafef1bb3b914293e141d7fc4b738ee5e4",
+      "reference": "https://doi.org/10.1103/PhysRevB.9.5056",
+      "eta": [
+        3.247899,
+        3.112975,
+        2.285177
+      ],
+      "k": [
+        3.286711,
+        3.335857,
+        3.11654
+      ],
+      "linear_f0": [
+        0.549621,
+        0.556021,
+        0.554236
+      ],
+      "rmse": 7.8e-05,
+      "max_abs_holdout": 0.000163
+    },
+    "Ti": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Ti/nk/Johnson.yml",
+      "archive_version_sha256": "99f8599b60e1dcd056ac6c18cd0c7fb401fd8218bfeaeba2be8c250580305328",
+      "reference": "https://doi.org/10.1103/PhysRevB.9.5056",
+      "eta": [
+        2.745634,
+        2.507614,
+        2.2393
+      ],
+      "k": [
+        3.842058,
+        3.397325,
+        3.014322
+      ],
+      "linear_f0": [
+        0.618621,
+        0.579353,
+        0.54254
+      ],
+      "rmse": 0.000134,
+      "max_abs_holdout": 0.000353
+    },
+    "Fe": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Fe/nk/Johnson.yml",
+      "archive_version_sha256": "8d774beaac808662370242790c18b9998a9856ba850d9f35c45f6db3da31a7cd",
+      "reference": "https://doi.org/10.1103/PhysRevB.9.5056",
+      "eta": [
+        2.923101,
+        2.918797,
+        2.546036
+      ],
+      "k": [
+        3.077357,
+        2.937198,
+        2.749913
+      ],
+      "linear_f0": [
+        0.529682,
+        0.51322,
+        0.494245
+      ],
+      "rmse": 2.1e-05,
+      "max_abs_holdout": 5.3e-05
+    },
+    "Al": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Al/nk/Rakic.yml",
+      "archive_version_sha256": "e93b31fe821551836e5b000949c67c633b8a1ca1f2c5549f4db0f1c03b24844d",
+      "reference": "https://doi.org/10.1364/AO.34.004755",
+      "eta": [
+        1.495409,
+        0.984259,
+        0.604229
+      ],
+      "k": [
+        7.63426,
+        6.545716,
+        5.341962
+      ],
+      "linear_f0": [
+        0.907336,
+        0.915859,
+        0.922337
+      ],
+      "rmse": 0.00014,
+      "max_abs_holdout": 0.000366
+    },
+    "Zn": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Zn/nk/Werner.yml",
+      "archive_version_sha256": "c29023bed42520fbf3cec2272c9f31080429508073edf9124a0e76cbcaee6abf",
+      "reference": "https://doi.org/10.1063/1.3243762",
+      "eta": [
+        1.21368,
+        0.912043,
+        0.660019
+      ],
+      "k": [
+        5.828487,
+        4.915691,
+        3.931729
+      ],
+      "linear_f0": [
+        0.87518,
+        0.868888,
+        0.855085
+      ],
+      "rmse": 0.000163,
+      "max_abs_holdout": 0.000441
+    },
+    "Pt": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/main/Pt/nk/Rakic-LD.yml",
+      "archive_version_sha256": "8ed6dbdf31714e7ef0099855c1aaf9be0639db3b9db6bbffabafab5df28cee17",
+      "reference": "https://doi.org/10.1364/AO.37.005271",
+      "eta": [
+        2.349089,
+        2.074834,
+        1.831612
+      ],
+      "k": [
+        4.236396,
+        3.667497,
+        3.09473
+      ],
+      "linear_f0": [
+        0.677891,
+        0.637683,
+        0.583649
+      ],
+      "rmse": 0.000164,
+      "max_abs_holdout": 0.000422
+    },
+    "Cu70Zn30": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/other/alloys/Cu-Zn/nk/Querry-Cu70Zn30.yml",
+      "archive_version_sha256": "43d00547dd1d9b1bbbf21e7dd887f59fec7325d8d7cbdd4ccc27d0668ae8b60b",
+      "reference": "https://apps.dtic.mil/sti/citations/ADA158623",
+      "eta": [
+        0.445848,
+        0.522508,
+        1.123685
+      ],
+      "k": [
+        4.175795,
+        2.665345,
+        1.809877
+      ],
+      "linear_f0": [
+        0.909671,
+        0.778238,
+        0.42284
+      ],
+      "rmse": 0.001166,
+      "max_abs_holdout": 0.003798
+    },
+    "Cu90Zn10": {
+      "url": "https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/main/database/data/other/alloys/Cu-Zn/nk/Querry-Cu90Zn10.yml",
+      "archive_version_sha256": "45ddeba3ff791980da7cb56e5ef51dd00196fcad382a0ec0d67cd7b470b3c158",
+      "reference": "https://apps.dtic.mil/sti/citations/ADA158623",
+      "eta": [
+        0.249679,
+        0.581395,
+        1.032067
+      ],
+      "k": [
+        4.836811,
+        2.369376,
+        1.889797
+      ],
+      "linear_f0": [
+        0.962522,
+        0.713341,
+        0.464031
+      ],
+      "rmse": 0.002461,
+      "max_abs_holdout": 0.008177
+    }
+  }
+}

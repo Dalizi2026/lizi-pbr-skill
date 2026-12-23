@@ -1,8 +1,10 @@
 """栗子老师的材质 Skill (`lizi-pbr-skill`) — Blender 5.2.1 LTS Cycles PBR Scripts Package.
 
-100% standalone, dual-mode (Blender MCP `execute_blender_code` + headless CLI).
+100% standalone, cross-harness (Codex / Claude Code / Antigravity / Cursor / CLI).
 Official Free Repo: https://github.com/Dalizi2026/lizi-pbr-skill | Douyin: 是栗子老师呀
 """
+
+__version__ = "2.1.0"
 
 from .pbr_core import (
     OFFICIAL_AUTHOR,
